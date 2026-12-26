@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light dark;
+  --inga-surface: light-dark(#ffffff, #2b2d30);
+  --inga-canvas: light-dark(#f4f5f7, #1e1f22);
+  --inga-panel: light-dark(#f7f8fa, #25272b);
+  --inga-border: light-dark(#d7d9df, #41444b);
+  --inga-divider: light-dark(#e5e7eb, #383b40);
+  --inga-hover: light-dark(#eef0f4, #34373d);
+  --inga-muted: light-dark(#606774, #a1a7b3);
+  --inga-text: light-dark(#24272e, #dfe1e5);
+  --inga-dot: light-dark(#d2d6de, #353940);
+  --inga-edge: light-dark(#657791, #a1aec2);
+  --inga-accent: light-dark(#2f65c9, #78a9ff);
+  --inga-accent-soft: light-dark(#eaf0fc, #273c5e);
+  --inga-impact: light-dark(#268150, #73c991);
+  --inga-impact-soft: light-dark(#e6f3eb, #294334);
+  --inga-shadow: light-dark(#17203312, #00000035);
+}
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@supports not (color: light-dark(white, black)) {
+  :root {
+    --inga-surface: #ffffff;
+    --inga-canvas: #f4f5f7;
+    --inga-panel: #f7f8fa;
+    --inga-border: #d7d9df;
+    --inga-divider: #e5e7eb;
+    --inga-hover: #eef0f4;
+    --inga-muted: #606774;
+    --inga-text: #24272e;
+    --inga-dot: #d2d6de;
+    --inga-edge: #657791;
+    --inga-accent: #2f65c9;
+    --inga-accent-soft: #eaf0fc;
+    --inga-impact: #268150;
+    --inga-impact-soft: #e6f3eb;
+    --inga-shadow: #17203312;
+  }
+  :root[data-theme="dark"] {
+    --inga-surface: #2b2d30;
+    --inga-canvas: #1e1f22;
+    --inga-panel: #25272b;
+    --inga-border: #41444b;
+    --inga-divider: #383b40;
+    --inga-hover: #34373d;
+    --inga-muted: #a1a7b3;
+    --inga-text: #dfe1e5;
+    --inga-dot: #353940;
+    --inga-edge: #a1aec2;
+    --inga-accent: #78a9ff;
+    --inga-accent-soft: #273c5e;
+    --inga-impact: #73c991;
+    --inga-impact-soft: #294334;
+    --inga-shadow: #00000035;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+      --inga-surface: #2b2d30;
+      --inga-canvas: #1e1f22;
+      --inga-panel: #25272b;
+      --inga-border: #41444b;
+      --inga-divider: #383b40;
+      --inga-hover: #34373d;
+      --inga-muted: #a1a7b3;
+      --inga-text: #dfe1e5;
+      --inga-dot: #353940;
+      --inga-edge: #a1aec2;
+      --inga-accent: #78a9ff;
+      --inga-accent-soft: #273c5e;
+      --inga-impact: #73c991;
+      --inga-impact-soft: #294334;
+      --inga-shadow: #00000035;
+    }
+  }
+}
+
+html, body {
+  margin: 0;
+  background: var(--inga-surface);
+  color: var(--inga-text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13px;
+}
+
+#entrypoint-nav {
+  background: var(--inga-panel);
+  color: var(--inga-text);
+  border-right: 1px solid var(--inga-border);
+}
+
+#entrypoint-nav > div:first-child {
+  background: var(--inga-panel);
+  border-bottom: 1px solid var(--inga-divider);
+  font-weight: 600;
+}
+
+#separator { border-color: var(--inga-border); }
+#service-graph { background: var(--inga-canvas); }

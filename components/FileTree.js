@@ -10,6 +10,10 @@ export default class FileTree extends withTwind(HTMLElement) {
     super();
     this.attachShadow({ mode: 'open' });
     this.shadowRoot.innerHTML = `
+      <style>
+        .declaration-name { color: var(--inga-text); }
+        .link { color: var(--inga-accent); fill: var(--inga-accent); }
+      </style>
       <ul id="file-list"></ul>
 
       <template id="dir-item">

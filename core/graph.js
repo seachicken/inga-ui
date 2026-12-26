@@ -149,6 +149,35 @@ function groupByEntrypoint(service) {
   }));
 }
 
+function groupFileDeclarations(connections) {
+  const files = new Map();
+  const add = (position, origin) => {
+    if (!position) return;
+    if (!files.has(position.path)) {
+      files.set(position.path, { path: position.path, declarations: new Map(), origin: false });
+    }
+    const file = files.get(position.path);
+    file.origin ||= origin;
+    file.declarations.set(getPosKey(position), position);
+  };
+  for (const connection of connections) {
+    add(connection.entrypoint, false);
+    for (const origin of connection.origins) {
+      add(origin, true);
+    }
+  }
+  const impacted = [];
+  const origins = [];
+  for (const file of [...files.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+    const group = {
+      path: file.path,
+      declarations: [...file.declarations.values()].sort((a, b) => a.line - b.line || a.offset - b.offset),
+    };
+    (file.origin ? origins : impacted).push(group);
+  }
+  return { impacted, origins };
+}
+
 function getPosKey(pos) {
   if (!pos) {
     return null;
@@ -161,4 +190,5 @@ export default {
   findLeafPoss,
   findParentDeclarationKeys,
   getPosKey,
+  groupFileDeclarations,
 };

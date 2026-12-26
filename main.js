@@ -1,3 +1,4 @@
+import './theme.css';
 import { install } from '@twind/core';
 import config from './twind.config';
 import FileTree from './components/FileTree.js';
@@ -51,11 +52,17 @@ if (hashParams.has('prNumber')) {
 }
 const urlParams = new URLSearchParams(window.location.search);
 const wsPort = urlParams.get('wsPort');
+const theme = urlParams.get('theme');
+if (theme === 'light' || theme === 'dark') {
+  document.documentElement.dataset.theme = theme;
+}
+enableSync = Boolean(wsPort) && repoUrl.length === 0;
 let webSocket;
 let callerHints = [];
 let connectionTarget;
 
 function connectWebSocket() {
+  if (webSocket && webSocket.readyState < WebSocket.CLOSING) return;
   webSocket = new WebSocket(`ws://localhost:${wsPort}`);
 
   webSocket.addEventListener('message', (json) => {
@@ -76,7 +83,7 @@ function connectWebSocket() {
       case 'getCallerHints':
         callerHints = msg.callerHints;
         document.querySelector('#service-graph')
-          .setAttribute('callerhints', JSON.stringify(msg.callerHints));
+          ?.setAttribute('callerhints', JSON.stringify(msg.callerHints));
         break;
       default:
     }
@@ -283,7 +290,7 @@ async function initLoad() {
     state = await loadState();
     stateHash = await digest(JSON.stringify(state));
     document.querySelector('#service-graph')
-      .setAttribute('state', JSON.stringify(state));
+      ?.setAttribute('state', JSON.stringify(state));
   }
 }
 
@@ -312,7 +319,7 @@ if (repoUrl.length === 0 && hasLocalReport) {
       reportError = errorObj;
       reportErrorHash = newReportErrorHash;
       document.querySelector('#service-graph')
-        .setAttribute('errors', JSON.stringify(reportError.errors));
+        ?.setAttribute('errors', JSON.stringify(reportError.errors));
     }
 
     if (enableSync) {
@@ -322,8 +329,8 @@ if (repoUrl.length === 0 && hasLocalReport) {
         state = stateObj;
         stateHash = newStateHash;
         document.querySelector('#service-graph')
-          .setAttribute('state', JSON.stringify(state));
+          ?.setAttribute('state', JSON.stringify(state));
       }
     }
-  }, 5000);
+  }, 1000);
 }

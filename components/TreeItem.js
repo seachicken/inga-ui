@@ -1,4 +1,4 @@
-import { cssomSheet, tw } from 'twind';
+import { cssomSheet } from 'twind';
 import install from '@twind/with-web-components';
 import config from '../twind.config';
 import { selectState } from '../core/state.js';
@@ -8,13 +8,20 @@ const sheet = cssomSheet({ target: new CSSStyleSheet() });
 sheet.target.replaceSync(`
   .hover {
     cursor: pointer;
-    background-color: ${tw.theme('colors.gray.100')};
+    background-color: var(--inga-hover);
   }
   .active {
-    background-color: ${tw.theme('colors.green.100')};
+    background-color: var(--inga-impact-soft);
+  }
+  #expand-icon {
+    color: var(--inga-muted);
+    fill: var(--inga-muted);
+  }
+  ::slotted([slot="body"]) {
+    color: var(--inga-text);
   }
   .declaration-name {
-    color: ${tw.theme('colors.gray.700')};
+    color: var(--inga-text);
   }
 `);
 

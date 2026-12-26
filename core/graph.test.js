@@ -548,3 +548,16 @@ test('find parent declarations', () => {
     ]),
   );
 });
+
+test('group each file once when it is both impacted and changed', () => {
+  const changed = { path: 'branch.go', name: 'changed', line: 42, offset: 1 };
+  const impacted = { path: 'branch.go', name: 'caller', line: 50, offset: 1 };
+  const other = { path: 'main.go', name: 'main', line: 10, offset: 1 };
+  assert.deepEqual(graph.groupFileDeclarations([
+    { entrypoint: impacted, origins: [changed] },
+    { entrypoint: other, origins: [changed] },
+  ]), {
+    impacted: [{ path: 'main.go', declarations: [other] }],
+    origins: [{ path: 'branch.go', declarations: [changed, impacted] }],
+  });
+});
