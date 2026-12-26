@@ -82,7 +82,8 @@ sheet.target.replaceSync(`
     box-sizing: border-box;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 40px;
+    column-gap: 40px;
+    row-gap: 10px;
     padding: 12px;
   }
   .service.single-column {
@@ -98,16 +99,14 @@ sheet.target.replaceSync(`
     min-width: 0;
     align-self: center;
   }
-  .service .in:not(:empty)::before, .service .out:not(:empty)::before {
+  .column-heading {
     font-size: 11px;
     font-weight: 600;
     color: var(--inga-muted);
+    align-self: start;
   }
-  .service .in:not(:empty)::before {
-    content: "Impacted declarations";
-  }
-  .service .out:not(:empty)::before {
-    content: "Changed files";
+  .column-heading[hidden] {
+    display: none;
   }
   .service .in:empty, .service .out:empty {
     display: none;
@@ -226,7 +225,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
           <div class="map-legend">
             <span><i class="legend-dot" style="background:var(--inga-accent)"></i>Changed</span>
             <span><i class="legend-dot" style="background:var(--inga-impact)"></i>Selected impact</span>
-            <label class="flex items-center gap-1" title="Group connections by file until a declaration is selected">
+            <label class="flex items-center gap-1" title="Group connections by file, including selected connections">
               <input id="focus-edges" type="checkbox" checked /> Simplify
             </label>
             <button id="reset-layout" title="Reset graph layout" class="font-medium text-gray-700 hover:text-blue-600">Reset view</button>
@@ -255,6 +254,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
           </div>
           <div class="errors relative"></div>
           <div class="file-columns">
+            <span class="column-heading impacted-heading">Impacted declarations</span>
+            <span class="column-heading changed-heading">Changed files</span>
             <div class="in">
             </div>
             <div class="out">
@@ -323,7 +324,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.shadowRoot.querySelector('#focus-edges').addEventListener('change', (event) => {
       this.focusEdges = event.target.checked;
       this.edges.innerHTML = '';
-      this.renderEdges(this.graphs, this.declarations);
+      if (this.graphs) this.renderEdges(this.graphs, this.declarations);
     });
     this.shadowRoot.querySelector('#reset-layout').addEventListener('click', () => {
       this.render();
@@ -591,6 +592,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     for (const file of origins) {
       this.renderFile(file, 0, 0, service.querySelector('.out'));
     }
+    service.querySelector('.impacted-heading').hidden = !impacted.length;
+    service.querySelector('.changed-heading').hidden = !origins.length;
     service.classList.toggle('single-column', !impacted.length || !origins.length);
     (g.neighbours || [])
       .forEach((c, ci) => c.neighbours.forEach((s) => this.renderGraph(s, ci, depth + 1)));
@@ -695,7 +698,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
   }
 
-  renderFileConnection(from, to) {
+  renderFileConnection(from, to, selected) {
     if (!from || !to || from === to) return;
     const key = JSON.stringify([from.dataset.path, to.dataset.path]);
     if ([...this.edges.children].some((edge) => edge.dataset.files === key)) return;
@@ -710,8 +713,10 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     edge.dataset.files = key;
     edge.setAttribute('d', `M ${x1} ${y1} C ${middle} ${y1} ${middle} ${y2} ${x2} ${y2}`);
-    edge.setAttribute('stroke', 'var(--inga-edge)');
-    edge.setAttribute('stroke-width', '2');
+    edge.setAttribute('stroke', selected
+      ? (this.selectDeclaration ? 'var(--inga-accent)' : 'var(--inga-impact)')
+      : 'var(--inga-edge)');
+    edge.setAttribute('stroke-width', selected ? '3' : '2');
     edge.setAttribute('fill', 'none');
     edge.setAttribute('opacity', '0.95');
     this.edges.appendChild(edge);
@@ -724,8 +729,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
     const dom1 = declarations.get(graph.getPosKey(pos1));
     const dom2 = declarations.get(graph.getPosKey(pos2));
-    if (this.focusEdges && !hasSelection && dom1 && dom2) {
-      this.renderFileConnection(dom1.closest('.file'), dom2.closest('.file'));
+    if (this.focusEdges) {
+      this.renderFileConnection(dom1?.closest('.file'), dom2?.closest('.file'), selected);
       return;
     }
     const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
