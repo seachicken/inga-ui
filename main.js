@@ -204,6 +204,21 @@ function reload(reportObj) {
     enableSync = s === selectState.SELECT;
     if (s === selectState.SELECT) {
       initLoad();
+
+if (wsPort && repoUrl.length === 0 && hasLocalReport) {
+  async function pollProgress() {
+    const indicator = document.querySelector('#analysis-progress');
+    try {
+      const response = await fetch('report/progress.json', { cache: 'no-cache' });
+      const progress = response.ok ? await response.json() : {};
+      indicator.hidden = progress.analyzing !== true;
+    } catch {
+      indicator.hidden = true;
+    }
+    setTimeout(pollProgress, 250);
+  }
+  pollProgress();
+}
     } else {
       state = {};
       stateHash = '';
@@ -295,6 +310,21 @@ async function initLoad() {
 }
 
 initLoad();
+
+if (wsPort && repoUrl.length === 0 && hasLocalReport) {
+  async function pollProgress() {
+    const indicator = document.querySelector('#analysis-progress');
+    try {
+      const response = await fetch('report/progress.json', { cache: 'no-cache' });
+      const progress = response.ok ? await response.json() : {};
+      indicator.hidden = progress.analyzing !== true;
+    } catch {
+      indicator.hidden = true;
+    }
+    setTimeout(pollProgress, 250);
+  }
+  pollProgress();
+}
 
 if (repoUrl.length === 0 && hasLocalReport) {
   setInterval(async () => {
