@@ -503,6 +503,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.nodes.innerHTML = '';
     this.declarations.clear();
     this.layoutColumns = [];
+    this.renderedServices = new Set();
     if (!this.graphs) return;
     for (let i = 0; i < this.graphs.length; i += 1) {
       this.renderGraph(this.graphs[i], i);
@@ -540,6 +541,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   renderGraph(g, i, depth = 0) {
+    if (this.renderedServices.has(g.service)) return;
+    this.renderedServices.add(g.service);
     const serviceRoot = document.importNode(this.serviceTemplate.content, true);
     const service = serviceRoot.querySelector('.service');
     service.style.left = `${depth * 430 + 30}px`;
@@ -723,6 +726,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   renderEdge(pos1, pos2, declarations, selected) {
+    if (graph.getPosKey(pos1) === graph.getPosKey(pos2)) return;
     const hasSelection = this.selectDeclaration || this.selectEntrypointState === selectState.SELECT;
     if (this.focusEdges && hasSelection && !selected) {
       return;

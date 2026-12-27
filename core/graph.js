@@ -1,10 +1,14 @@
 function create(reportedPossParam) {
   const reportedPoss = structuredClone(reportedPossParam);
   const entrypointConnections = new Map();
+  const seenConnections = new Set();
   for (const pos of reportedPoss) {
     if (pos.type !== 'connection') {
       continue;
     }
+    const key = JSON.stringify([getPosKey(pos.entrypoint), getPosKey(pos.origin)]);
+    if (seenConnections.has(key)) continue;
+    seenConnections.add(key);
     if (entrypointConnections.has(getPosKey(pos.entrypoint))) {
       entrypointConnections.get(getPosKey(pos.entrypoint)).push(pos);
     } else {
@@ -37,8 +41,8 @@ function create(reportedPossParam) {
   }
 
   for (const service of Array.from(services.values())) {
-    const entrypointConns = service.poss
-      .flatMap((pos) => entrypointConnections.get(getPosKey(pos.origin)) || []);
+    const entrypointConns = [...new Set(service.poss
+      .flatMap((pos) => entrypointConnections.get(getPosKey(pos.origin)) || []))];
     for (const entrypointConn of entrypointConns) {
       if (service.neighbours) {
         service.neighbours.push(entrypointConn);
@@ -83,7 +87,10 @@ function findParentDeclarationKeys(targetPos, graphs) {
   return results;
 }
 
-function findParentDeclarationKeysRecursive(targetPos, graphs) {
+function findParentDeclarationKeysRecursive(targetPos, graphs, visited = new Set()) {
+  const key = getPosKey(targetPos);
+  if (visited.has(key)) return [];
+  visited.add(key);
   const results = [];
   const q = [];
   q.push(...graphs);
@@ -94,7 +101,7 @@ function findParentDeclarationKeysRecursive(targetPos, graphs) {
       if ((graph.type === 'entrypoint' && conn.origins.some((o) => getPosKey(o) === getPosKey(targetPos)))
         || (graph.type === 'connection' && getPosKey(conn.origin) === getPosKey(targetPos))) {
         results.push(getPosKey(conn.entrypoint));
-        results.push(...findParentDeclarationKeysRecursive(conn.entrypoint, graphs));
+        results.push(...findParentDeclarationKeysRecursive(conn.entrypoint, graphs, visited));
       }
     }
     q.push(...graph.neighbours || []);
