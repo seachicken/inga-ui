@@ -11,10 +11,15 @@ export default class FileTree extends withTwind(HTMLElement) {
     this.attachShadow({ mode: 'open' });
     this.shadowRoot.innerHTML = `
       <style>
-        .declaration-name { color: var(--inga-text); }
-        .link { color: var(--inga-accent); fill: var(--inga-accent); }
+        :host { display: block; min-width: 0; }
+        #file-list { margin: 0; padding: 3px 0 12px; list-style: none; }
+        .declaration-name { color: var(--inga-text); display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .link { color: var(--inga-accent); fill: var(--inga-accent); flex-shrink: 0; margin-left: 4px; }
+        #empty[hidden] { display: none; }
+        #empty { padding: 12px; color: var(--inga-muted); font-size: 12px; }
       </style>
       <ul id="file-list"></ul>
+      <div id="empty" hidden>No matching entrypoints</div>
 
       <template id="dir-item">
         <tree-item class="item">
@@ -50,6 +55,9 @@ export default class FileTree extends withTwind(HTMLElement) {
     this.dirItemTemplate = this.shadowRoot.querySelector('#dir-item');
     this.fileItemTemplate = this.shadowRoot.querySelector('#file-item');
     this.declarationItemTemplate = this.shadowRoot.querySelector('#declaration-item-template');
+    this.rows = [];
+    this.branches = new Set();
+    this.search = '';
   }
 
   get src() {
@@ -81,37 +89,53 @@ export default class FileTree extends withTwind(HTMLElement) {
   }
 
   render() {
+    if (!this.files) return;
     this.fileList.innerHTML = '';
+    this.rows = [];
+    this.branches.clear();
+    this.prevSelectItem = null;
+    this.savedExpansion = null;
     const elements = new Map();
 
     for (let fi = 0; fi < this.files.length; fi += 1) {
       const pos = this.files[fi];
 
+      const parent = elements.get(pos.nest - 1);
+      const ancestors = parent ? [...parent.treeAncestors, parent] : [];
       if (pos.type === fileType.DIR) {
         const dirItemRoot = document.importNode(this.dirItemTemplate.content, true);
         const dirItem = dirItemRoot.querySelector('.item');
         dirItem.nest = pos.nest;
         const name = dirItemRoot.querySelector('.name');
-        name.innerHTML = pos.path;
+        name.textContent = pos.path;
+        name.title = pos.path;
         const foundElement = elements.get(pos.nest - 1);
         if (foundElement) {
           foundElement.appendChild(dirItem);
         } else {
           this.fileList.appendChild(dirItem);
         }
+        dirItem.treeAncestors = ancestors;
+        dirItem.treePath = parent ? `${parent.treePath}/${pos.path}` : pos.path;
+        this.branches.add(dirItem);
         elements.set(pos.nest, dirItem);
       } else {
         const fileItemRoot = document.importNode(this.fileItemTemplate.content, true);
         const fileItem = fileItemRoot.querySelector('.item');
         fileItem.nest = pos.nest;
+        fileItem.expand = pos.declarations.length <= 8;
         const name = fileItemRoot.querySelector('.name');
-        name.innerHTML = pos.path;
+        name.textContent = pos.path;
+        name.title = pos.path;
         const foundElement = elements.get(pos.nest - 1);
         if (foundElement) {
           foundElement.appendChild(fileItem);
         } else {
           this.fileList.appendChild(fileItem);
         }
+        fileItem.treeAncestors = ancestors;
+        fileItem.treePath = pos.declarations[0]?.path || (parent ? `${parent.treePath}/${pos.path}` : pos.path);
+        this.branches.add(fileItem);
         elements.set(pos.nest, fileItem);
 
         for (let di = 0; di < pos.declarations.length; di += 1) {
@@ -121,7 +145,12 @@ export default class FileTree extends withTwind(HTMLElement) {
           const decItem = declarationItemRoot.querySelector('.declaration-item');
           decItem.nest = pos.nest + 1;
           decItem.activable = true;
-          decItem.querySelector('.name').innerHTML = declaration.name;
+          decItem.querySelector('.name').textContent = declaration.name || `Line ${declaration.line}`;
+          decItem.querySelector('.name').title = `${declaration.path} · ${declaration.name}`;
+          this.rows.push({ item: decItem, ancestors: [...ancestors, fileItem],
+            text: `${declaration.path} ${declaration.name}`.toLowerCase(),
+            key: JSON.stringify([declaration.path, declaration.name, declaration.line, declaration.offset]),
+            fileIndex: fi, declarationIndex: di });
           if (this.repoUrl) {
             decItem.querySelector('.link').href = `${this.repoUrl}/blob/${this.headSha}/${declaration.path}#L${declaration.line}`;
           } else {
@@ -147,5 +176,71 @@ export default class FileTree extends withTwind(HTMLElement) {
         }
       }
     }
+    this.filter(this.search);
+  }
+
+  filter(text) {
+    const query = text.trim().toLowerCase();
+    if (query && !this.savedExpansion) {
+      this.savedExpansion = new Map([...this.branches].map((item) => [item, item.expand]));
+    }
+    if (!query && this.savedExpansion) {
+      for (const [item, expand] of this.savedExpansion) item.expand = expand;
+      this.savedExpansion = null;
+    }
+    this.search = text;
+    const visible = new Set();
+    let count = 0;
+    for (const row of this.rows) {
+      const matches = !query || row.text.includes(query);
+      row.item.hidden = !matches;
+      if (!matches) continue;
+      count += 1;
+      for (const item of row.ancestors) visible.add(item);
+    }
+    for (const item of this.branches) {
+      item.hidden = !visible.has(item);
+      if (query && !item.hidden) item.expand = true;
+    }
+    this.shadowRoot.querySelector('#empty').hidden = count > 0 || !query;
+  }
+
+  captureView() {
+    const row = this.rows.find(({ item }) => item === this.prevSelectItem && item.active);
+    return {
+      expanded: new Map([...this.branches].map((item) => [item.treePath, this.savedExpansion?.get(item) ?? item.expand])),
+      selection: row?.key,
+    };
+  }
+
+  restoreExpansion(view) {
+    if (!view) return;
+    for (const item of this.branches) {
+      if (view.expanded.has(item.treePath)) item.expand = view.expanded.get(item.treePath);
+    }
+  }
+
+  restoreSelection(view) {
+    const row = this.rows.find(({ key }) => key === view?.selection);
+    if (!row) return;
+    row.item.active = true;
+    this.prevSelectItem = row.item;
+    this.dispatchEvent(new CustomEvent('itemselect', {
+      bubbles: true,
+      composed: true,
+      detail: { state: selectState.SELECT, fileIndex: row.fileIndex, declarationIndex: row.declarationIndex },
+    }));
+  }
+
+  clearSelection() {
+    const row = this.rows.find(({ item }) => item === this.prevSelectItem);
+    if (!row) return;
+    row.item.active = false;
+    this.prevSelectItem = null;
+    this.dispatchEvent(new CustomEvent('itemselect', {
+      bubbles: true,
+      composed: true,
+      detail: { state: selectState.NORMAL, fileIndex: row.fileIndex, declarationIndex: row.declarationIndex },
+    }));
   }
 }

@@ -8,7 +8,7 @@ import SettingsPopup from './components/SettingsPopup.js';
 import TreeItem from './components/TreeItem.js';
 import graph from './core/graph.js';
 import sort, { fileType } from './core/sort.js';
-import { selectState } from './core/state.js';
+import { reconcileEditState, selectState } from './core/state.js';
 
 install(config);
 
@@ -28,6 +28,7 @@ let repoUrl = window.inga_repo_url;
 let headSha = window.inga_head_sha;
 let prNumber = window.inga_pr_number;
 let reportHash = '';
+let analysisProgress = {};
 let reportError = {};
 let reportErrorHash = '';
 let state = {};
@@ -107,7 +108,7 @@ function connectWebSocket() {
 async function loadReport() {
   const response = await fetch(reportUrl, { cache: 'no-cache' });
   if (!response.ok) {
-    return {};
+    return null;
   }
   const obj = await response.json();
   if (obj.version !== supportedReportVersion) {
@@ -132,7 +133,7 @@ async function loadError() {
 async function loadState() {
   const response = await fetch('report/state.json', { cache: 'no-cache' });
   if (!response.ok) {
-    return {};
+    return null;
   }
   return response.json();
 }
@@ -144,6 +145,10 @@ function filterSearchingKeys(results) {
 }
 
 function reload(reportObj) {
+  const previousTree = document.querySelector('#entrypoint-tree')?.captureView();
+  const previousScroll = document.querySelector('#entrypoint-list')?.scrollTop || 0;
+  const previousQuery = document.querySelector('#entrypoint-search')?.value || '';
+  const previousWidth = document.querySelector('#entrypoint-nav')?.style.flexBasis || '';
   const results = reportObj?.results || [];
   const uniqueKeys = new Set();
   const flatResults = results
@@ -171,22 +176,35 @@ function reload(reportObj) {
         </div>
         Refresh
       </button>
-      <div id="entrypoint-nav" class="overflow-y-auto truncate w-72 bg-white">
-        <div class="flex items-center">
-          <span class="text-clip m-2 text-ms text-gray-500">Impacted entrypoints</span>
+      <aside id="entrypoint-nav">
+        <div class="entrypoint-header">
+          <div class="entrypoint-title">Impacted entrypoints <span>${entrypointTree.reduce((sum, item) => sum + (item.declarations?.length || 0), 0)}</span></div>
+          <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter entrypoints" aria-label="Filter entrypoints" /></label>
         </div>
-        <file-tree id="entrypoint-tree" src=${JSON.stringify(entrypointTree)} repourl="${repoUrl}" headsha="${headSha}" defaultindex="${selectedFileIndex}"></file-tree>
-      </div>
-      <div id="separator" class="cursor-col-resize border-1 hover:border-green"></div>
-      <service-graph id="service-graph" class="flex-1 overflow-auto bg-gray-100" src=${JSON.stringify(graphs)} errors=${JSON.stringify(reportError.errors || [])} callerhints=${JSON.stringify(callerHints)} fileschangedkeys=${JSON.stringify([...filesChangedKeys])} searchingkeys=${JSON.stringify(filterSearchingKeys(flatResults))} state=${JSON.stringify(state)} enablesync="${enableSync}" repourl="${repoUrl}" prnumber="${prNumber}"></service-graph>
+        <div id="entrypoint-list"><file-tree id="entrypoint-tree" src=${JSON.stringify(entrypointTree)} repourl="${repoUrl}" headsha="${headSha}" defaultindex="${selectedFileIndex}"></file-tree></div>
+      </aside>
+      <div id="separator" class="cursor-col-resize border-1"></div>
+      <service-graph id="service-graph" class="flex-1 overflow-auto bg-gray-100" src=${JSON.stringify(graphs)} errors=${JSON.stringify(reportError.errors || [])} callerhints=${JSON.stringify(callerHints)} fileschangedkeys=${JSON.stringify([...filesChangedKeys])} searchingkeys=${JSON.stringify(filterSearchingKeys(flatResults))} enablesync="${enableSync}" state=${JSON.stringify(state)} repourl="${repoUrl}" prnumber="${prNumber}"></service-graph>
       <popup-list id="connection-selector" class="absolute hidden z-40" title="Add caller hint"></popup-list>
     </div>
   `;
 
   const entrypointNav = document.querySelector('#entrypoint-nav');
   const entrypointTreeView = document.querySelector('#entrypoint-tree');
+  const entrypointList = document.querySelector('#entrypoint-list');
+  const entrypointSearch = document.querySelector('#entrypoint-search');
+  entrypointNav.style.flexBasis = previousWidth;
+  entrypointSearch.value = previousQuery;
+  entrypointTreeView.restoreExpansion(previousTree);
+  entrypointTreeView.filter(previousQuery);
+  entrypointList.scrollTop = previousScroll;
+  entrypointSearch.addEventListener('input', () => {
+    entrypointTreeView.filter(entrypointSearch.value);
+    entrypointList.scrollTop = 0;
+  });
   const separator = document.querySelector('#separator');
   const serviceGraph = document.querySelector('#service-graph');
+  serviceGraph.setAttribute('analysisprogress', JSON.stringify(analysisProgress));
   const connectionSelector = document.querySelector('#connection-selector');
 
   entrypointTreeView.addEventListener('itemselect', (e) => {
@@ -200,25 +218,14 @@ function reload(reportObj) {
     );
   });
 
+  serviceGraph.onFocusCleared = () => entrypointTreeView.clearSelection();
+  entrypointTreeView.restoreSelection(previousTree);
+
   serviceGraph.onStateChanged = (s) => {
     enableSync = s === selectState.SELECT;
     if (s === selectState.SELECT) {
       initLoad();
 
-if (wsPort && repoUrl.length === 0 && hasLocalReport) {
-  async function pollProgress() {
-    const indicator = document.querySelector('#analysis-progress');
-    try {
-      const response = await fetch('report/progress.json', { cache: 'no-cache' });
-      const progress = response.ok ? await response.json() : {};
-      indicator.hidden = progress.analyzing !== true;
-    } catch {
-      indicator.hidden = true;
-    }
-    setTimeout(pollProgress, 250);
-  }
-  pollProgress();
-}
     } else {
       state = {};
       stateHash = '';
@@ -267,7 +274,7 @@ if (wsPort && repoUrl.length === 0 && hasLocalReport) {
 
   separator.addEventListener('mousedown', () => {
     const risizeSeperator = (e) => {
-      entrypointNav.style.flexBasis = `${e.clientX}px`;
+      entrypointNav.style.flexBasis = `${Math.min(window.innerWidth - 240, Math.max(180, e.clientX))}px`;
     };
 
     document.addEventListener('mousemove', risizeSeperator);
@@ -295,18 +302,17 @@ async function digest(msg) {
 
 async function initLoad() {
   if (repoUrl.length === 0) {
-    [report, reportError] = await Promise.all([loadReport(), loadError()]);
+    const [nextReport, nextError] = await Promise.all([loadReport(), loadError()]);
+    if (nextReport !== null) report = nextReport;
+    reportError = nextError;
+  }
+  if (enableSync) {
+    state = reconcileEditState(state, await loadState(), report);
+    stateHash = await digest(JSON.stringify(state));
   }
   reportHash = await digest(JSON.stringify(report));
   reportErrorHash = await digest(JSON.stringify(reportError));
   reload(report);
-
-  if (enableSync) {
-    state = await loadState();
-    stateHash = await digest(JSON.stringify(state));
-    document.querySelector('#service-graph')
-      ?.setAttribute('state', JSON.stringify(state));
-  }
 }
 
 initLoad();
@@ -314,12 +320,18 @@ initLoad();
 if (wsPort && repoUrl.length === 0 && hasLocalReport) {
   async function pollProgress() {
     const indicator = document.querySelector('#analysis-progress');
+    let progress = {};
     try {
       const response = await fetch('report/progress.json', { cache: 'no-cache' });
-      const progress = response.ok ? await response.json() : {};
-      indicator.hidden = progress.analyzing !== true;
+      if (response.ok) progress = await response.json();
     } catch {
-      indicator.hidden = true;
+      // The server can be temporarily unavailable while the plugin reloads.
+    }
+    indicator.hidden = progress.analyzing !== true;
+    const next = JSON.stringify(progress);
+    if (JSON.stringify(analysisProgress) !== next) {
+      analysisProgress = progress;
+      document.querySelector('#service-graph')?.setAttribute('analysisprogress', next);
     }
     setTimeout(pollProgress, 250);
   }
@@ -327,40 +339,43 @@ if (wsPort && repoUrl.length === 0 && hasLocalReport) {
 }
 
 if (repoUrl.length === 0 && hasLocalReport) {
-  setInterval(async () => {
-    const [reportObj, errorObj] = await Promise.all([loadReport(), loadError()]);
-
-    const newReportHash = await digest(JSON.stringify(reportObj));
-    if (newReportHash !== reportHash) {
-      report = reportObj;
-      reportHash = newReportHash;
+  async function pollReport() {
+    try {
+      const [reportObj, errorObj, stateObj] = await Promise.all([
+        loadReport(), loadError(), enableSync ? loadState() : Promise.resolve(null),
+      ]);
+      const newReportHash = reportObj === null ? reportHash : await digest(JSON.stringify(reportObj));
+      const newReportErrorHash = await digest(JSON.stringify(errorObj));
+      const reportChanged = newReportHash !== reportHash;
+      if (reportChanged) {
+        report = reportObj;
+        reportHash = newReportHash;
+      }
+      const nextState = enableSync ? reconcileEditState(state, stateObj, report) : state;
+      const newStateHash = await digest(JSON.stringify(nextState));
+      const stateChanged = newStateHash !== stateHash;
       if (enableSync) {
-        reload(report);
-        document.querySelector('#refresh-button').classList.add('hidden');
-        state = {};
-        stateHash = '';
-      } else {
-        document.querySelector('#refresh-button').classList.remove('hidden');
-      }
-    }
-
-    const newReportErrorHash = await digest(JSON.stringify(errorObj));
-    if (newReportErrorHash !== reportErrorHash) {
-      reportError = errorObj;
-      reportErrorHash = newReportErrorHash;
-      document.querySelector('#service-graph')
-        ?.setAttribute('errors', JSON.stringify(reportError.errors));
-    }
-
-    if (enableSync) {
-      const stateObj = await loadState();
-      const newStateHash = await digest(JSON.stringify(stateObj));
-      if (newStateHash !== stateHash) {
-        state = stateObj;
+        state = nextState;
         stateHash = newStateHash;
-        document.querySelector('#service-graph')
-          ?.setAttribute('state', JSON.stringify(state));
       }
+      const errorsChanged = newReportErrorHash !== reportErrorHash;
+      if (errorsChanged) {
+        reportError = errorObj;
+        reportErrorHash = newReportErrorHash;
+      }
+      if (reportChanged && enableSync) {
+        reload(report);
+      } else {
+        if (reportChanged) document.querySelector('#refresh-button')?.classList.remove('hidden');
+        const serviceGraph = document.querySelector('#service-graph');
+        if (errorsChanged) serviceGraph?.setAttribute('errors', JSON.stringify(reportError.errors || []));
+        if (enableSync && stateChanged) serviceGraph?.setAttribute('state', JSON.stringify(state));
+      }
+    } catch {
+      // A failed poll must not discard the current graph or edited selection.
+    } finally {
+      setTimeout(pollReport, 1000);
     }
-  }, 1000);
+  }
+  setTimeout(pollReport, 1000);
 }

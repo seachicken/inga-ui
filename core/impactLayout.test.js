@@ -1,0 +1,140 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { rankFiles, routeFileEdges, symbolPortPosition } from './impactLayout.js';
+
+const file = (path) => ({ path });
+const connection = (from, to) => ({ origins: [file(from)], entrypoint: file(to) });
+
+test('ranks by reference direction including links between changed files', () => {
+  const files = ['consumer.go', 'broker.go', 'protocol.go', 'test.go'].map(file);
+  const ranks = rankFiles(files, [connection('protocol.go', 'broker.go'),
+    connection('broker.go', 'consumer.go'), connection('protocol.go', 'test.go'),
+    connection('consumer.go', 'test.go')]);
+  assert.deepEqual(ranks.map((rank) => rank.map((entry) => entry.path)),
+    [['test.go'], ['consumer.go'], ['broker.go'], ['protocol.go']]);
+});
+
+test('groups cycles in one rank and keeps disconnected files', () => {
+  const ranks = rankFiles(['a.go', 'b.go', 'c.go', 'd.go'].map(file), [
+    connection('a.go', 'b.go'), connection('b.go', 'a.go'), connection('b.go', 'c.go'),
+  ]);
+  assert.deepEqual(ranks.map((rank) => rank.map((entry) => entry.path)),
+    [['c.go', 'd.go'], ['a.go', 'b.go']]);
+});
+
+test('puts the selected entrypoint at the start even when another file references it', () => {
+  const ranks = rankFiles(['a.go', 'b.go', 'c.go'].map(file), [
+    connection('b.go', 'a.go'), connection('a.go', 'b.go'), connection('c.go', 'b.go'),
+  ], 'b.go');
+  assert.deepEqual(ranks.map((rank) => rank.map((entry) => entry.path)), [['b.go'], ['a.go', 'c.go']]);
+});
+
+test('routes adjacent and same-rank edges in a gutter and long edges above intervening cards', () => {
+  const bounds = (left, top, right, height) => ({ left, top, right, height });
+  const columns = [bounds(0, 80, 100, 100), bounds(180, 80, 280, 100), bounds(360, 80, 460, 100)];
+  const service = {
+    querySelectorAll: () => columns.map((rect) => ({ getBoundingClientRect: () => rect })),
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 80 }) }),
+  };
+  function node(rank, top) {
+    const result = {
+      dataset: { rank: String(rank) },
+      closest: (selector) => (selector === '.service' ? service : result),
+      getBoundingClientRect: () => bounds(columns[rank].left, top, columns[rank].right, 30),
+    };
+    return result;
+  }
+  const a = node(0, 80);
+  const b = node(1, 80);
+  const c = node(2, 80);
+  const d = node(0, 130);
+  const routes = routeFileEdges([{ from: a, to: b }, { from: a, to: c }, { from: a, to: d }], { left: 0, top: 0 });
+  const coords = routes.map(({ path }) => path.match(/-?\d+(?:\.\d+)?/g).map(Number));
+  assert.ok(coords.every(([x, , lane]) => x === 100 && lane > 100 && lane < 180));
+  assert.equal(new Set(coords.map((points) => points[2])).size, 3);
+  assert.ok(coords[1][3] < 80);
+  assert.ok(coords[1][4] > 280 && coords[1][4] < 360);
+
+  // Reference arrows run from the affected caller back to the origin,
+  // including routes that cross several ranks.
+  const references = routeFileEdges([{ from: b, to: a }, { from: c, to: a }], { left: 0, top: 0 });
+  const reverse = references.map(({ path }) => path.match(/-?\d+(?:\.\d+)?/g).map(Number));
+  assert.equal(reverse[0][0], 180);
+  assert.equal(reverse[1][0], 360);
+  assert.equal(reverse[0].at(-1), 100);
+  assert.equal(reverse[1].at(-1), 100);
+  assert.ok(reverse[1][3] < 80);
+  assert.ok(reverse[1][2] > 280 && reverse[1][2] < 360);
+  assert.ok(reverse[1][4] > 100 && reverse[1][4] < 180);
+});
+
+test('shares one symbol port across incoming and outgoing connections', () => {
+  const columns = [
+    { left: 40, right: 140 }, { left: 220, right: 320 }, { left: 400, right: 500 },
+  ];
+  const service = {
+    querySelectorAll: () => columns.map((rect) => ({ getBoundingClientRect: () => rect })),
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 80 }) }),
+  };
+  const symbol = (rank, top) => {
+    const card = {
+      dataset: { rank: String(rank) },
+      closest: () => service,
+      getBoundingClientRect: () => ({ ...columns[rank], top: 80, height: 100 }),
+    };
+    return {
+      closest: () => card,
+      getBoundingClientRect: () => ({ left: columns[rank].left + 1, right: columns[rank].right - 1, top, height: 24 }),
+    };
+  };
+  const a = symbol(0, 90);
+  const b = symbol(1, 115);
+  const c = symbol(2, 140);
+  const edges = [{ from: a, to: b }, { from: b, to: c }, { from: c, to: b }];
+  const [incoming, outgoing, returning] = routeFileEdges(edges, { left: 0, top: 0 });
+  assert.deepEqual(incoming.end, outgoing.start);
+  assert.deepEqual(returning.end, outgoing.start);
+  assert.deepEqual(outgoing.start, { x: 306, edgeX: 320, y: 127 });
+  assert.ok(incoming.path.endsWith('V 127 H 306'));
+  assert.ok(outgoing.path.startsWith('M 306 127'));
+  assert.ok(incoming.path.match(/V (\d+(?:\.\d+)?) H/)[1] < 80);
+});
+
+test('branches from the same symbol share a trunk to distinct ports on one file', () => {
+  const columns = [{ left: 40, right: 140 }, { left: 220, right: 320 }, { left: 400, right: 500 }];
+  const service = {
+    querySelectorAll: () => columns.map((rect) => ({ getBoundingClientRect: () => rect })),
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 80 }) }),
+  };
+  const card = (rank) => ({
+    dataset: { rank: String(rank) },
+    closest: () => service,
+    getBoundingClientRect: () => ({ ...columns[rank], top: 80, height: 150 }),
+  });
+  const symbol = (file, top) => ({
+    closest: () => file,
+    getBoundingClientRect: () => ({ ...file.getBoundingClientRect(), top, height: 24 }),
+  });
+  const a = symbol(card(0), 100);
+  const target = card(2);
+  const b = symbol(target, 100);
+  const c = symbol(target, 150);
+  const [first, second] = routeFileEdges([{ from: a, to: b }, { from: a, to: c }], { left: 0, top: 0 });
+  assert.deepEqual(first.start, second.start);
+  assert.notEqual(first.end.y, second.end.y);
+  assert.equal(first.path.split(' V ').slice(0, 2).join(' V '), second.path.split(' V ').slice(0, 2).join(' V '));
+});
+
+
+test('aligns symbol ports at fixed insets regardless of text width', () => {
+  const card = { getBoundingClientRect: () => ({ left: 100, right: 300 }) };
+  const symbol = {
+    closest: () => card,
+    querySelector: () => ({ getBoundingClientRect: () => ({ left: 124, right: 171 }) }),
+    getBoundingClientRect: () => ({ top: 200, height: 28 }),
+  };
+  assert.deepEqual(symbolPortPosition(symbol, 'left', { left: 0, top: 0 }), { x: 114, edgeX: 100, y: 214 });
+  assert.deepEqual(symbolPortPosition(symbol, 'right', { left: 0, top: 0 }), { x: 286, edgeX: 300, y: 214 });
+  const wideSymbol = { ...symbol, querySelector: () => ({ getBoundingClientRect: () => ({ left: 124, right: 270 }) }) };
+  assert.deepEqual(symbolPortPosition(wideSymbol, 'right', { left: 0, top: 0 }), { x: 286, edgeX: 300, y: 214 });
+});

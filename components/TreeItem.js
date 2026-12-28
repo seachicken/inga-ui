@@ -6,20 +6,22 @@ import { selectState } from '../core/state.js';
 const withTwind = install(config);
 const sheet = cssomSheet({ target: new CSSStyleSheet() });
 sheet.target.replaceSync(`
-  .hover {
+  :host { display: block; min-width: 0; }
+  :host([hidden]) { display: none; }
+  #item {
+    min-height: 27px;
+    margin: 1px 5px;
+    border-radius: 5px;
+    box-sizing: border-box;
     cursor: pointer;
-    background-color: var(--inga-hover);
   }
-  .active {
-    background-color: var(--inga-impact-soft);
-  }
-  #expand-icon {
-    color: var(--inga-muted);
-    fill: var(--inga-muted);
-  }
-  ::slotted([slot="body"]) {
-    color: var(--inga-text);
-  }
+  #head { min-width: 0; gap: 3px; }
+  #item:hover, .hover { background-color: var(--inga-hover); }
+  #item.active { background-color: var(--inga-impact-soft); box-shadow: inset 2px 0 var(--inga-impact); }
+  #item:focus-visible { outline: 1px solid var(--inga-impact); }
+  #expand-icon { color: var(--inga-muted); fill: var(--inga-muted); flex: 0 0 16px; }
+  ::slotted([slot="icon"]) { color: var(--inga-muted); fill: currentColor; flex: 0 0 14px; }
+  ::slotted([slot="body"]) { color: var(--inga-text); min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .declaration-name {
     color: var(--inga-text);
   }
@@ -32,10 +34,10 @@ export default class TreeItem extends withTwind(HTMLElement) {
     this.shadowRoot.adoptedStyleSheets = [sheet.target];
     this.shadowRoot.innerHTML = `
       <li>
-        <div id="item" class="w-full py-1">
+        <div id="item" class="py-1" role="button" tabindex="0">
           <div id="head" class="flex items-center">
             <div id="expand-icon" class="px-1 invisible"></div>
-            <slot name="icon" class="fill-green"></slot>
+            <slot name="icon"></slot>
             <slot name="body"></slot>
           </div>
         </div>
@@ -95,14 +97,17 @@ export default class TreeItem extends withTwind(HTMLElement) {
   connectedCallback() {
     super.connectedCallback();
 
-    const expandIcon = this.shadowRoot.querySelector('#expand-icon');
-    expandIcon.addEventListener('click', () => {
-      this.expand = !this.expand;
+    const item = this.shadowRoot.querySelector('#item');
+    if (!this.hasAttribute('expand')) this.expand = true;
+    item.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      item.click();
     });
-    this.expand = true;
-
-    if (this.activable) {
-      const item = this.shadowRoot.querySelector('#item');
+    if (!this.activable) {
+      item.addEventListener('click', () => { this.expand = !this.expand; });
+    } else {
+      item.setAttribute('aria-pressed', String(this.active));
       item.addEventListener('click', () => {
         this.active = !this.active;
         if (this.active) {
@@ -110,10 +115,10 @@ export default class TreeItem extends withTwind(HTMLElement) {
           this.callbackStateChanged(selectState.SELECT);
         } else {
           item.classList.remove('active');
-          this.callbackStateChanged(selectState.OVER);
+          this.callbackStateChanged(selectState.NORMAL);
         }
       });
-      item.addEventListener('mouseover', () => {
+      item.addEventListener('mouseenter', () => {
         if (this.active) {
           return;
         }
@@ -137,10 +142,11 @@ export default class TreeItem extends withTwind(HTMLElement) {
   attributeChangedCallback(name, oldValue, newValue) {
     if (name === 'nest') {
       const head = this.shadowRoot.querySelector('#head');
-      head.classList.add(`ml-${Number(newValue) * 2}`);
+      head.style.marginLeft = `${Number(newValue) * 10}px`;
     } else if (name === 'expand') {
       const expandIcon = this.shadowRoot.querySelector('#expand-icon');
       const children = this.shadowRoot.querySelector('#children');
+      if (!this.activable) this.shadowRoot.querySelector('#item').setAttribute('aria-expanded', newValue);
       if (newValue === 'true') {
         expandIcon.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M12.78 5.22a.749.749 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.06 0L3.22 6.28a.749.749 0 1 1 1.06-1.06L8 8.939l3.72-3.719a.749.749 0 0 1 1.06 0Z"></path></svg>';
         children.classList.remove('hidden');
@@ -150,6 +156,7 @@ export default class TreeItem extends withTwind(HTMLElement) {
       }
     } else if (name === 'active') {
       const item = this.shadowRoot.querySelector('#item');
+      item.setAttribute('aria-pressed', newValue);
       if (newValue === 'true') {
         item.classList.add('active');
       } else {
