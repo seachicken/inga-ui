@@ -7,6 +7,7 @@ export const selectState = {
 // Keep the last edited origin while it still exists in the report. The state
 // and report files are published independently, and may briefly disagree.
 export function reconcileEditState(previous, incoming, report) {
+  if (incoming?.didChange === null) return {};
   const origins = new Map();
   const key = (position) => JSON.stringify([position.path, position.name, position.line, position.offset]);
   for (const group of report?.results || []) {

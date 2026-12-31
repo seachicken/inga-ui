@@ -124,7 +124,17 @@ html, body {
   pointer-events: none;
 }
 
-#analysis-progress[hidden] { display: none; }
+#analysis-progress[hidden], .analysis-spinner[hidden] { display: none; }
+
+#analysis-progress.analysis-centered {
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 40px);
+}
+.analysis-message { overflow-wrap: anywhere; }
 
 .analysis-spinner {
   width: 13px;

@@ -3,7 +3,7 @@ import install from '@twind/with-web-components';
 import config from '../twind.config';
 import graph from '../core/graph.js';
 import { selectState } from '../core/state.js';
-import { isTestFile, rankFiles, routeFileEdges, symbolPortPosition } from '../core/impactLayout.js';
+import { edgeArrowPath, isTestFile, rankFiles, routeFileEdges, symbolPortPosition } from '../core/impactLayout.js';
 
 const withTwind = install(config);
 const sheet = cssomSheet({ target: new CSSStyleSheet() });
@@ -146,7 +146,6 @@ sheet.target.replaceSync(`
   .overview-edge { pointer-events: stroke; }
   .overview-edge.hover-muted { opacity: 0.08; }
   .overview-edge.hover-active { stroke-width: 2; opacity: 1; }
-  .overview-edge.hover-active .edge-arrow { display: none; }
   .declarations { list-style: none; border-top: 1px solid var(--inga-divider); margin: 0; padding: 4px 0; }
   .service[hidden], .file[hidden], .declarations[hidden] { display: none; }
   .declaration { position: relative; background-color: var(--inga-surface); color: var(--inga-text); min-height: 29px; padding: 2px 24px; }
@@ -218,7 +217,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
           <div class="map-legend">
             <span><i class="legend-dot" style="background:var(--inga-accent)"></i>Changed file</span>
             <span><i class="legend-dot" style="background:var(--inga-impact)"></i>Selected impact</span>
-            <span title="Arrows point from the affected declaration toward its origin, including indirect dependencies">Reference →</span>
+            <span title="Arrows point from callers to the code they reference, including indirect dependencies">References</span>
             <div class="map-mode" role="group" aria-label="Detail level">
               <button type="button" data-mode="files" aria-pressed="true" title="Group connections by file">Files</button>
               <button type="button" data-mode="symbols" aria-pressed="false" title="Show individual declaration connections">Symbols</button>
@@ -419,11 +418,22 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         return;
       }
 
+      const previousKey = graph.getPosKey(this.state?.didChange);
       this.state = JSON.parse(newValue);
-      if (this.selectEntrypointState === selectState.SELECT) return;
+      const nextKey = graph.getPosKey(this.state?.didChange);
+      if (this.selectEntrypointState === selectState.SELECT) {
+        if (!nextKey || nextKey === previousKey) return;
+        this.callbackFocusCleared();
+        if (this.selectEntrypointState === selectState.SELECT) {
+          this.selectEntrypointState = selectState.NORMAL;
+          this.selectEntrypoint = '';
+          this.render();
+        }
+        return;
+      }
       this.unselectChanged();
       this.selectChanged();
-      requestAnimationFrame(() => this.scrollToDeclaration(this.selectDeclaration));
+      this.relayout(this.selectDeclaration);
     }
     if (name === 'repourl') {
       this.repoUrl = newValue;
@@ -449,10 +459,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         this.unselectChanged();
         this.selectDeclarations.clear();
         this.render();
-        this.scrollTo(0, 0);
       } else if (!selected && wasSelected) {
         this.render();
-        if (this.enableSync) this.selectChanged();
       }
       // Hovering a row only changes that row's highlight. Rebuilding every
       // SVG route during a long sidebar scroll is unnecessarily expensive.
@@ -470,16 +478,21 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.focusedPaths = null;
     this.focusPath = null;
     if (this.selectEntrypointState === selectState.SELECT) {
-      const paths = new Set();
-      this.collectEdges(this.graphs, (entrypoint, origin, selected) => {
-        if (graph.getPosKey(entrypoint) === this.selectEntrypoint) this.focusPath = entrypoint.path;
-        if (selected) {
-          paths.add(entrypoint.path);
-          paths.add(origin.path);
-        }
-      });
-      if (this.focusPath) paths.add(this.focusPath);
-      if (paths.size) this.focusedPaths = paths;
+      this.selectDeclaration = this.filesChangedKeys.includes(this.selectEntrypoint) ? this.selectEntrypoint : '';
+      this.selectDeclarations = this.selectDeclaration
+        ? graph.findParentDeclarationKeysByKey(this.selectDeclaration, this.graphs) : new Set();
+      if (!this.selectDeclaration) {
+        const paths = new Set();
+        this.collectEdges(this.graphs, (entrypoint, origin, selected) => {
+          if (graph.getPosKey(entrypoint) === this.selectEntrypoint) this.focusPath = entrypoint.path;
+          if (selected) {
+            paths.add(entrypoint.path);
+            paths.add(origin.path);
+          }
+        });
+        if (this.focusPath) paths.add(this.focusPath);
+        if (paths.size) this.focusedPaths = paths;
+      }
     }
     this.shadowRoot.querySelector('#reset-layout').textContent = this.focusedPaths ? 'Show all' : 'Reset view';
     for (let i = 0; i < this.graphs.length; i += 1) {
@@ -487,24 +500,33 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
     const selected = this.declarations.get(this.selectEntrypoint);
     if (selected && this.selectEntrypointState === selectState.SELECT) {
-      selected.classList.add('declaration-select-impacted');
+      selected.classList.add(this.selectDeclaration ? 'declaration-select-changed' : 'declaration-select-impacted');
       const file = selected.closest('.file');
       file.dataset.focused = 'true';
-      this.setFileExpanded(file, true);
-      const list = selected.closest('.declarations');
-      if (this.focusEdges) list.scrollTop += selected.offsetTop - list.clientHeight / 2;
+      if (this.selectDeclaration) file.classList.add('ring-2');
     }
     if (this.enableSync && this.selectEntrypointState !== selectState.SELECT) {
       this.unselectChanged();
       this.selectChanged();
     }
-    this.relayout();
+    const targetKey = this.selectEntrypointState === selectState.SELECT ? this.selectEntrypoint : this.selectDeclaration;
+    this.relayout(targetKey);
   }
 
-  relayout() {
+  relayout(targetKey) {
+    const target = this.declarations.get(targetKey);
+    if (target) {
+      const file = target.closest('.file');
+      this.expandedFiles.add(file.dataset.key);
+      this.setFileExpanded(file, true);
+    }
     requestAnimationFrame(() => {
       if (!this.graphs) return;
       this.layoutServices();
+      if (target && this.declarations.get(targetKey) === target) {
+        const activeKey = this.selectEntrypointState === selectState.SELECT ? this.selectEntrypoint : this.selectDeclaration;
+        if (targetKey === activeKey) this.scrollToDeclaration(target);
+      }
       this.edges.innerHTML = '';
       this.renderEdges(this.graphs, this.declarations);
     });
@@ -694,7 +716,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     for (const declaration of declarations.values()) declaration.removeAttribute('data-related');
     this.collectEdges(graphs, (entrypoint, origin, selected) => {
       if (graph.getPosKey(entrypoint) === graph.getPosKey(origin)) return;
-      if (this.focusEdges && (this.selectDeclaration || this.selectEntrypointState === selectState.SELECT) && !selected) return;
+      if (this.focusEdges && this.focusedPaths && !selected) return;
       // The layout and arrows follow the same reference direction.
       const first = declarations.get(graph.getPosKey(entrypoint));
       const second = declarations.get(graph.getPosKey(origin));
@@ -796,7 +818,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
   }
 
-  renderFileConnection({ path, selected, count, from, to, toSymbol, end }) {
+  renderFileConnection(route) {
+    const { path, selected, count, from, to } = route;
     const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     edge.setAttribute('d', path);
     edge.classList.add('edge-line');
@@ -807,8 +830,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     edge.setAttribute('stroke-width', selected ? '2.5' : '1.25');
     edge.setAttribute('stroke-linejoin', 'round');
     edge.setAttribute('fill', 'none');
-    edge.setAttribute('opacity', selected ? '1' : '0.62');
-    const group = this.appendEdge(edge, toSymbol ? end : null);
+    edge.setAttribute('opacity', selected ? '1' : this.selectDeclaration ? '0.42' : '0.62');
+    const group = this.appendEdge(edge, route);
     group.classList.add('overview-edge');
     group.dataset.source = from.closest('.file').dataset.key;
     group.dataset.target = to.closest('.file').dataset.key;
@@ -817,7 +840,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     group.appendChild(title);
   }
 
-  appendEdge(edge, targetPort) {
+  appendEdge(edge, route) {
     const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     for (const attribute of ['stroke', 'stroke-width', 'opacity', 'fill']) {
       if (!edge.hasAttribute(attribute)) continue;
@@ -825,24 +848,19 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       edge.removeAttribute(attribute);
     }
     group.appendChild(edge);
-    const animated = edge.classList.contains('edge-select-impacted') || edge.classList.contains('edge-select-changed');
-    const match = edge.getAttribute('d').match(/H ([\d.-]+) V ([\d.-]+) H ([\d.-]+)$/);
-    if (!animated && match) {
-      const [, lane, y, end] = match.map(Number);
-      const direction = end > lane ? 1 : -1;
-      const tip = (targetPort?.edgeX ?? end) - 1.5 * direction;
-      const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      arrow.setAttribute('d', `M ${tip - 6 * direction} ${y - 3} L ${tip} ${y} L ${tip - 6 * direction} ${y + 3}`);
-      arrow.setAttribute('stroke-linecap', 'round');
-      arrow.setAttribute('stroke-linejoin', 'round');
-      arrow.classList.add('edge-arrow');
-      group.appendChild(arrow);
-    }
+    const reverse = edge.classList.contains('edge-select-changed');
+    const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    arrow.setAttribute('d', edgeArrowPath(route, reverse));
+    arrow.setAttribute('stroke-linecap', 'round');
+    arrow.setAttribute('stroke-linejoin', 'round');
+    arrow.classList.add('edge-arrow');
+    group.appendChild(arrow);
     this.edges.appendChild(group);
     return group;
   }
 
-  renderEdge({ selected, path, toSymbol, end }) {
+  renderEdge(route) {
+    const { selected, path } = route;
     const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     edge.setAttribute('d', path);
     if (selected) {
@@ -850,11 +868,11 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       edge.setAttribute('stroke', this.selectDeclaration ? 'var(--inga-accent)' : 'var(--inga-impact)');
     } else {
       edge.setAttribute('stroke', 'var(--inga-edge)');
-      edge.setAttribute('opacity', this.selectEntrypointState === selectState.SELECT || this.selectDeclaration ? '0.25' : '0.7');
+      edge.setAttribute('opacity', this.selectEntrypointState === selectState.SELECT || this.selectDeclaration ? '0.42' : '0.7');
     }
     edge.setAttribute('fill', 'none');
     edge.setAttribute('stroke-width', selected ? '3' : '2');
-    this.appendEdge(edge, toSymbol ? end : null);
+    this.appendEdge(edge, route);
   }
 
   selectChanged() {
@@ -863,22 +881,12 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
 
     const key = graph.getPosKey(this.state.didChange);
-    if (!this.declarations.has(key)) return;
+    const declaration = this.declarations.get(key);
+    if (!declaration) return;
     this.selectDeclaration = key;
     this.selectDeclarations = graph.findParentDeclarationKeys(this.state.didChange, this.graphs);
-    for (const [key, dec] of this.declarations) {
-      if (key === graph.getPosKey(this.state.didChange)) {
-        dec.classList.add('declaration-select-changed');
-        const file = dec.closest('.file');
-        file.classList.add('ring-2');
-        break;
-      }
-    }
-
-    requestAnimationFrame(() => {
-      this.edges.innerHTML = '';
-      this.renderEdges(this.graphs, this.declarations);
-    });
+    declaration.classList.add('declaration-select-changed');
+    declaration.closest('.file').classList.add('ring-2');
   }
 
   unselectChanged() {
@@ -894,26 +902,25 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
   }
 
-  scrollToDeclaration(targetKey) {
-    for (const [key, dec] of this.declarations) {
-      if (key === targetKey) {
-        const file = dec.closest('.file');
-        if (file.querySelector('.declarations').hidden) {
-          this.expandedFiles.add(file.dataset.key);
-          this.setFileExpanded(file, true);
-          this.relayout();
-        }
-        const list = dec.closest('.declarations');
-        if (this.focusEdges) {
-          list.scrollTop += dec.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 2;
-        }
-        const panelRect = this.panel.getBoundingClientRect();
-        this.scrollTo(
-          dec.getBoundingClientRect().left - panelRect.left - (this.clientWidth / 2),
-          dec.getBoundingClientRect().top - panelRect.top - (this.clientHeight / 2),
-        );
-        break;
+  scrollToDeclaration(declaration) {
+    const list = declaration.closest('.declarations');
+    if (this.focusEdges) {
+      const row = declaration.getBoundingClientRect();
+      const visible = list.getBoundingClientRect();
+      if (row.top < visible.top || row.bottom > visible.bottom) {
+        list.scrollTop += row.top - visible.top - (list.clientHeight - row.height) / 2;
       }
+    }
+    const row = declaration.getBoundingClientRect();
+    const viewport = this.getBoundingClientRect();
+    const toolbarHeight = this.shadowRoot.querySelector('#map-toolbar').offsetHeight + 16;
+    const outsideX = row.left < viewport.left || row.right > viewport.right;
+    const outsideY = row.top < viewport.top + toolbarHeight || row.bottom > viewport.bottom;
+    if (outsideX || outsideY) {
+      this.scrollTo(
+        outsideX ? this.scrollLeft + row.left - viewport.left - (this.clientWidth - row.width) / 2 : this.scrollLeft,
+        outsideY ? this.scrollTop + row.top - viewport.top - (this.clientHeight - row.height + toolbarHeight) / 2 : this.scrollTop,
+      );
     }
   }
 }

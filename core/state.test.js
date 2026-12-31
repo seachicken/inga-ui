@@ -18,3 +18,7 @@ test('follows a moved or newly edited origin and clears a removed origin', () =>
   assert.deepEqual(reconcileEditState({ didChange: origin }, { didChange: next }, report([origin, next])), { didChange: next });
   assert.deepEqual(reconcileEditState({ didChange: origin }, {}, report([])), {});
 });
+
+test('clears the highlighted change when the cursor leaves changed declarations', () => {
+  assert.deepEqual(reconcileEditState({ didChange: origin }, { didChange: null }, report([origin])), {});
+});

@@ -81,14 +81,16 @@ function findLeafPoss(graphs) {
 }
 
 function findParentDeclarationKeys(targetPos, graphs) {
-  const results = new Set();
-  results.add(getPosKey(targetPos));
-  findParentDeclarationKeysRecursive(targetPos, graphs).forEach((d) => results.add(d));
+  return findParentDeclarationKeysByKey(getPosKey(targetPos), graphs);
+}
+
+function findParentDeclarationKeysByKey(key, graphs) {
+  const results = new Set([key]);
+  findParentDeclarationKeysRecursive(key, graphs).forEach((d) => results.add(d));
   return results;
 }
 
-function findParentDeclarationKeysRecursive(targetPos, graphs, visited = new Set()) {
-  const key = getPosKey(targetPos);
+function findParentDeclarationKeysRecursive(key, graphs, visited = new Set()) {
   if (visited.has(key)) return [];
   visited.add(key);
   const results = [];
@@ -98,10 +100,10 @@ function findParentDeclarationKeysRecursive(targetPos, graphs, visited = new Set
   while (q.length > 0) {
     const graph = q.shift();
     for (const conn of graph.innerConnections) {
-      if ((graph.type === 'entrypoint' && conn.origins.some((o) => getPosKey(o) === getPosKey(targetPos)))
-        || (graph.type === 'connection' && getPosKey(conn.origin) === getPosKey(targetPos))) {
+      if ((graph.type === 'entrypoint' && conn.origins.some((o) => getPosKey(o) === key))
+        || (graph.type === 'connection' && getPosKey(conn.origin) === key)) {
         results.push(getPosKey(conn.entrypoint));
-        results.push(...findParentDeclarationKeysRecursive(conn.entrypoint, graphs, visited));
+        results.push(...findParentDeclarationKeysRecursive(getPosKey(conn.entrypoint), graphs, visited));
       }
     }
     q.push(...graph.neighbours || []);
@@ -196,6 +198,7 @@ export default {
   create,
   findLeafPoss,
   findParentDeclarationKeys,
+  findParentDeclarationKeysByKey,
   getPosKey,
   groupFileDeclarations,
 };

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rankFiles, routeFileEdges, symbolPortPosition } from './impactLayout.js';
+import { edgeArrowPath, rankFiles, routeFileEdges, symbolPortPosition } from './impactLayout.js';
 
 const file = (path) => ({ path });
 const connection = (from, to) => ({ origins: [file(from)], entrypoint: file(to) });
@@ -137,4 +137,15 @@ test('aligns symbol ports at fixed insets regardless of text width', () => {
   assert.deepEqual(symbolPortPosition(symbol, 'right', { left: 0, top: 0 }), { x: 286, edgeX: 300, y: 214 });
   const wideSymbol = { ...symbol, querySelector: () => ({ getBoundingClientRect: () => ({ left: 124, right: 270 }) }) };
   assert.deepEqual(symbolPortPosition(wideSymbol, 'right', { left: 0, top: 0 }), { x: 286, edgeX: 300, y: 214 });
+});
+
+test('keeps terminal arrows aligned with reference and reverse impact flows', () => {
+  const route = {
+    start: { x: 86, edgeX: 100, y: 25 },
+    end: { x: 194, edgeX: 180, y: 35 },
+    sourceSide: 'right',
+    targetSide: 'left',
+  };
+  assert.equal(edgeArrowPath(route), 'M 172.5 32 L 178.5 35 L 172.5 38');
+  assert.equal(edgeArrowPath(route, true), 'M 107.5 22 L 101.5 25 L 107.5 28');
 });

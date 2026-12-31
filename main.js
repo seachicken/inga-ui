@@ -29,6 +29,7 @@ let headSha = window.inga_head_sha;
 let prNumber = window.inga_pr_number;
 let reportHash = '';
 let analysisProgress = {};
+let reportLoaded = false;
 let reportError = {};
 let reportErrorHash = '';
 let state = {};
@@ -144,7 +145,21 @@ function filterSearchingKeys(results) {
     .map((r) => graph.getPosKey(r.entrypoint ? r.entrypoint : r.origin));
 }
 
-function reload(reportObj) {
+function updateAnalysisIndicator() {
+  const indicator = document.querySelector('#analysis-progress');
+  const message = indicator.querySelector('.analysis-message');
+  const spinner = indicator.querySelector('.analysis-spinner');
+  const hasResults = report?.results?.some((group) => group.length > 0);
+  const waiting = Boolean(wsPort && hasLocalReport && repoUrl.length === 0 && analysisProgress.analyzing === undefined);
+  const failure = analysisProgress.error;
+  const loading = !failure && (waiting || analysisProgress.analyzing === true || !reportLoaded);
+  indicator.classList.toggle('analysis-centered', !hasResults);
+  indicator.hidden = !loading && !failure && Boolean(hasResults);
+  spinner.hidden = !loading;
+  message.textContent = loading ? 'Analyzing changes…' : failure ? `Analysis failed: ${failure}` : 'No impacted entrypoints';
+}
+
+function reload(reportObj, restoreSelection = true) {
   const previousTree = document.querySelector('#entrypoint-tree')?.captureView();
   const previousScroll = document.querySelector('#entrypoint-list')?.scrollTop || 0;
   const previousQuery = document.querySelector('#entrypoint-search')?.value || '';
@@ -219,7 +234,7 @@ function reload(reportObj) {
   });
 
   serviceGraph.onFocusCleared = () => entrypointTreeView.clearSelection();
-  entrypointTreeView.restoreSelection(previousTree);
+  if (restoreSelection) entrypointTreeView.restoreSelection(previousTree);
 
   serviceGraph.onStateChanged = (s) => {
     enableSync = s === selectState.SELECT;
@@ -303,9 +318,13 @@ async function digest(msg) {
 async function initLoad() {
   if (repoUrl.length === 0) {
     const [nextReport, nextError] = await Promise.all([loadReport(), loadError()]);
-    if (nextReport !== null) report = nextReport;
+    if (nextReport !== null) {
+      report = nextReport;
+      reportLoaded = true;
+    }
     reportError = nextError;
   }
+  if (repoUrl.length !== 0 || !hasLocalReport) reportLoaded = true;
   if (enableSync) {
     state = reconcileEditState(state, await loadState(), report);
     stateHash = await digest(JSON.stringify(state));
@@ -313,26 +332,30 @@ async function initLoad() {
   reportHash = await digest(JSON.stringify(report));
   reportErrorHash = await digest(JSON.stringify(reportError));
   reload(report);
+  updateAnalysisIndicator();
 }
 
-initLoad();
+updateAnalysisIndicator();
+initLoad().catch(() => {
+  // A temporary report load failure will be retried by the local report poll.
+  reload(report);
+});
 
 if (wsPort && repoUrl.length === 0 && hasLocalReport) {
   async function pollProgress() {
-    const indicator = document.querySelector('#analysis-progress');
-    let progress = {};
+    let progress = analysisProgress;
     try {
       const response = await fetch('report/progress.json', { cache: 'no-cache' });
       if (response.ok) progress = await response.json();
     } catch {
       // The server can be temporarily unavailable while the plugin reloads.
     }
-    indicator.hidden = progress.analyzing !== true;
     const next = JSON.stringify(progress);
     if (JSON.stringify(analysisProgress) !== next) {
       analysisProgress = progress;
       document.querySelector('#service-graph')?.setAttribute('analysisprogress', next);
     }
+    updateAnalysisIndicator();
     setTimeout(pollProgress, 250);
   }
   pollProgress();
@@ -344,6 +367,7 @@ if (repoUrl.length === 0 && hasLocalReport) {
       const [reportObj, errorObj, stateObj] = await Promise.all([
         loadReport(), loadError(), enableSync ? loadState() : Promise.resolve(null),
       ]);
+      if (reportObj !== null) reportLoaded = true;
       const newReportHash = reportObj === null ? reportHash : await digest(JSON.stringify(reportObj));
       const newReportErrorHash = await digest(JSON.stringify(errorObj));
       const reportChanged = newReportHash !== reportHash;
@@ -364,7 +388,7 @@ if (repoUrl.length === 0 && hasLocalReport) {
         reportErrorHash = newReportErrorHash;
       }
       if (reportChanged && enableSync) {
-        reload(report);
+        reload(report, !stateChanged || !state?.didChange);
       } else {
         if (reportChanged) document.querySelector('#refresh-button')?.classList.remove('hidden');
         const serviceGraph = document.querySelector('#service-graph');
@@ -374,6 +398,7 @@ if (repoUrl.length === 0 && hasLocalReport) {
     } catch {
       // A failed poll must not discard the current graph or edited selection.
     } finally {
+      updateAnalysisIndicator();
       setTimeout(pollReport, 1000);
     }
   }
