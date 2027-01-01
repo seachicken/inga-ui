@@ -39,6 +39,10 @@ let lastReportText;
 let lastReportTag;
 let reloadRevision = 0;
 let lastAppliedReport;
+let lastAppliedScope;
+let impactScope = 'all';
+let sourceRoots = [];
+let visibleEntryCount = 0;
 let reportWorker;
 const pendingReports = new Map();
 let enableSync = false;
@@ -60,6 +64,7 @@ if (hashParams.has('prNumber')) {
 const urlParams = new URLSearchParams(window.location.search);
 const wsPort = urlParams.get('wsPort');
 const theme = urlParams.get('theme');
+const sourceScopeEnabled = urlParams.get('sourceScope') === 'true';
 if (theme === 'light' || theme === 'dark') {
   document.documentElement.dataset.theme = theme;
 }
@@ -155,17 +160,17 @@ function updateAnalysisIndicator() {
   const indicator = document.querySelector('#analysis-progress');
   const message = indicator.querySelector('.analysis-message');
   const spinner = indicator.querySelector('.analysis-spinner');
-  const hasResults = report?.results?.some((group) => group.length > 0);
+  const hasResults = visibleEntryCount > 0;
   const waiting = Boolean(wsPort && hasLocalReport && repoUrl.length === 0 && analysisProgress.analyzing === undefined);
   const failure = analysisProgress.error;
   const loading = !failure && (waiting || analysisProgress.analyzing === true || !reportLoaded);
   indicator.classList.toggle('analysis-centered', !hasResults);
   indicator.hidden = !loading && !failure && Boolean(hasResults);
   spinner.hidden = !loading;
-  message.textContent = loading ? 'Analyzing changes…' : failure ? `Analysis failed: ${failure}` : 'No impacted entrypoints';
+  message.textContent = loading ? 'Analyzing changes…' : failure ? `Analysis failed: ${failure}` : impactScope === 'all' ? 'No impacted entrypoints' : 'No impacted entrypoints in this scope';
 }
 
-function requestReportModel(reportObj, revision) {
+function requestReportModel(reportObj, revision, scope) {
   try {
     if (!reportWorker) {
       reportWorker = new Worker(new URL('./core/reportWorker.js', import.meta.url), { type: 'module' });
@@ -185,22 +190,23 @@ function requestReportModel(reportObj, revision) {
     }
     return new Promise((resolve, reject) => {
       pendingReports.set(revision, { resolve, reject });
-      reportWorker.postMessage({ report: reportObj, revision });
-    }).catch(() => createReportModel(reportObj));
+      reportWorker.postMessage({ report: reportObj, revision, scope, sourceRoots });
+    }).catch(() => createReportModel(reportObj, scope, sourceRoots));
   } catch {
-    return Promise.resolve(createReportModel(reportObj));
+    return Promise.resolve(createReportModel(reportObj, scope, sourceRoots));
   }
 }
 
 async function reload(reportObj, restoreSelection = true) {
   const revision = ++reloadRevision;
-  if (lastAppliedReport === reportObj && document.querySelector('#service-graph')) {
+  const scope = impactScope;
+  if (lastAppliedReport === reportObj && lastAppliedScope === scope && document.querySelector('#service-graph')) {
     const serviceGraph = document.querySelector('#service-graph');
     serviceGraph.setAttribute('enablesync', String(enableSync));
     serviceGraph.setAttribute('state', JSON.stringify(state));
     return;
   }
-  const model = await requestReportModel(reportObj, revision);
+  const model = await requestReportModel(reportObj, revision, scope);
   if (revision !== reloadRevision) return;
   const previousTree = document.querySelector('#entrypoint-tree')?.captureView();
   const previousScroll = document.querySelector('#entrypoint-list')?.scrollTop || 0;
@@ -219,7 +225,14 @@ async function reload(reportObj, restoreSelection = true) {
         <aside id="entrypoint-nav">
           <div class="entrypoint-header">
             <div class="entrypoint-title">Impacted entrypoints <span></span></div>
-            <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter entrypoints" aria-label="Filter entrypoints" /></label>
+            <div class="entrypoint-filters">
+              <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter" aria-label="Filter entrypoints" /></label>
+              ${sourceScopeEnabled ? `<select id="impact-scope" aria-label="Impact scope" disabled>
+                <option value="all">All</option>
+                <option value="production">Production</option>
+                <option value="test">Tests</option>
+              </select>` : ''}
+            </div>
           </div>
           <div id="entrypoint-list"><file-tree id="entrypoint-tree"></file-tree></div>
         </aside>
@@ -237,7 +250,8 @@ async function reload(reportObj, restoreSelection = true) {
   const separator = document.querySelector('#separator');
   const serviceGraph = document.querySelector('#service-graph');
   const connectionSelector = document.querySelector('#connection-selector');
-  document.querySelector('.entrypoint-title span').textContent = entrypointTree.reduce((sum, item) => sum + (item.declarations?.length || 0), 0);
+  visibleEntryCount = entrypointTree.reduce((sum, item) => sum + (item.declarations?.length || 0), 0);
+  document.querySelector('.entrypoint-title span').textContent = visibleEntryCount;
   entrypointTreeView.setData(entrypointTree, repoUrl, headSha, model.selectedFileIndex);
   entrypointTreeView.restoreExpansion(previousTree);
   entrypointTreeView.filter(previousQuery);
@@ -246,7 +260,23 @@ async function reload(reportObj, restoreSelection = true) {
   serviceGraph.setAttribute('analysisprogress', JSON.stringify(analysisProgress));
   serviceGraph.setData({ ...model, errors: reportError.errors || [], callerHints, repoUrl, prNumber, state });
   lastAppliedReport = reportObj;
+  lastAppliedScope = scope;
+  updateAnalysisIndicator();
   if (!initialized) {
+    const scopeSelector = document.querySelector('#impact-scope');
+    if (scopeSelector) {
+      fetch('/source-roots', { cache: 'no-cache' }).then((response) => {
+        if (!response.ok) throw new Error('Source roots unavailable');
+        return response.json();
+      }).then((roots) => {
+        sourceRoots = roots;
+        scopeSelector.disabled = false;
+      }).catch(() => {});
+      scopeSelector.addEventListener('change', () => {
+        impactScope = scopeSelector.value;
+        reload(enableSync ? report : lastAppliedReport).catch(() => {});
+      });
+    }
     entrypointSearch.addEventListener('input', () => {
       entrypointTreeView.filter(entrypointSearch.value);
       entrypointList.scrollTop = 0;

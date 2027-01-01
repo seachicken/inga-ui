@@ -2,8 +2,25 @@ import graph from './graph.js';
 import sort, { fileType } from './sort.js';
 import { rankFiles } from './impactLayout.js';
 
-export function createReportModel(report) {
-  const results = report?.results || [];
+export function filterResults(results, scope, sourceRoots) {
+  if (scope === 'all') return results;
+  const roots = [...sourceRoots].sort((a, b) => b.path.length - a.path.length);
+  const isTest = (path) => {
+    const normalized = path.replaceAll('\\', '/');
+    return roots.find((root) => !root.path || normalized === root.path || normalized.startsWith(`${root.path}/`))?.test === true;
+  };
+  return results.map((group) => {
+    const entries = group.filter((entry) => entry.type !== 'connection'
+      && isTest((entry.entrypoint || entry.origin).path) === (scope === 'test'));
+    const targets = new Set(entries.map((entry) => graph.getPosKey(entry.entrypoint)));
+    const origins = new Set(entries.map((entry) => graph.getPosKey(entry.origin)));
+    return [...entries, ...group.filter((entry) => entry.type === 'connection'
+      && origins.has(graph.getPosKey(entry.entrypoint)) && targets.has(graph.getPosKey(entry.origin)))];
+  });
+}
+
+export function createReportModel(report, scope = 'all', sourceRoots = []) {
+  const results = filterResults(report?.results || [], scope, sourceRoots);
   const uniqueKeys = new Set();
   const flatResults = results.flat().filter((entry) => {
     const key = JSON.stringify([graph.getPosKey(entry.entrypoint), graph.getPosKey(entry.origin)]);
