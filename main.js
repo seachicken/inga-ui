@@ -41,7 +41,11 @@ let reloadRevision = 0;
 let lastAppliedReport;
 let lastAppliedScope;
 let impactScope = 'all';
+let savedImpactScope = 'all';
+let impactScopeRevision = 0;
+let pendingImpactScope;
 let sourceRoots = [];
+let sourceRootsReady = false;
 let visibleEntryCount = 0;
 let reportWorker;
 const pendingReports = new Map();
@@ -73,6 +77,22 @@ let webSocket;
 let callerHints = [];
 let connectionTarget;
 
+function sendImpactScope() {
+  if (pendingImpactScope && webSocket?.readyState === WebSocket.OPEN) {
+    webSocket.send(JSON.stringify({ method: 'setImpactScope', ...pendingImpactScope }));
+  }
+}
+
+function restoreImpactScope() {
+  if (!sourceRootsReady) return;
+  const selector = document.querySelector('#impact-scope');
+  if (!selector) return;
+  impactScope = savedImpactScope;
+  selector.value = impactScope;
+  selector.disabled = false;
+  reload(enableSync ? report : lastAppliedReport).catch(() => {});
+}
+
 function connectWebSocket() {
   if (webSocket && webSocket.readyState < WebSocket.CLOSING) return;
   webSocket = new WebSocket(`ws://localhost:${wsPort}`);
@@ -80,6 +100,15 @@ function connectWebSocket() {
   webSocket.addEventListener('message', (json) => {
     const msg = JSON.parse(json.data);
     switch (msg.method) {
+      case 'getImpactScope':
+        if (!pendingImpactScope && ['all', 'production', 'test'].includes(msg.scope)) {
+          savedImpactScope = msg.scope;
+          restoreImpactScope();
+        }
+        break;
+      case 'setImpactScope':
+        if (pendingImpactScope?.revision === msg.revision) pendingImpactScope = undefined;
+        break;
       case 'getConnectionPaths': {
         const items = msg.modulePaths.map((p) => ({
           name: p,
@@ -105,6 +134,10 @@ function connectWebSocket() {
     webSocket?.send(JSON.stringify({
       method: 'getCallerHints',
     }));
+    if (sourceScopeEnabled) {
+      if (pendingImpactScope) sendImpactScope();
+      else webSocket.send(JSON.stringify({ method: 'getImpactScope' }));
+    }
   });
 
   webSocket.addEventListener('close', () => {
@@ -270,10 +303,16 @@ async function reload(reportObj, restoreSelection = true) {
         return response.json();
       }).then((roots) => {
         sourceRoots = roots;
-        scopeSelector.disabled = false;
+        sourceRootsReady = true;
+        restoreImpactScope();
       }).catch(() => {});
       scopeSelector.addEventListener('change', () => {
         impactScope = scopeSelector.value;
+        savedImpactScope = impactScope;
+        if (wsPort) {
+          pendingImpactScope = { scope: impactScope, revision: ++impactScopeRevision };
+          sendImpactScope();
+        }
         reload(enableSync ? report : lastAppliedReport).catch(() => {});
       });
     }

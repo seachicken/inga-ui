@@ -3,7 +3,7 @@ import install from '@twind/with-web-components';
 import config from '../twind.config';
 import graph from '../core/graph.js';
 import { selectState } from '../core/state.js';
-import { isTestFile, rankFiles, routeFileEdges, symbolPortPosition } from '../core/impactLayout.js';
+import { isTestFile, rankFiles, routeFileEdges, routeServiceEdges, symbolPortPosition } from '../core/impactLayout.js';
 import ConnectionRenderer from './ConnectionRenderer.js';
 
 const withTwind = install(config);
@@ -57,8 +57,12 @@ sheet.target.replaceSync(`
     outline-offset: 2px;
   }
   .map-mode { display: inline-flex; gap: 2px; padding: 2px; background: var(--inga-canvas); border: 1px solid var(--inga-border); border-radius: 6px; }
-  #map-toolbar .map-mode button { border: 0; padding: 4px 9px; color: var(--inga-muted); background: transparent; }
+  #map-toolbar .map-mode button { border: 0; padding: 4px 9px; color: var(--inga-muted); background: transparent; font-size: 11px; }
+  #map-toolbar .map-mode button:hover { color: var(--inga-text); background: var(--inga-hover); }
   #map-toolbar .map-mode button[aria-pressed="true"] { background: var(--inga-surface); color: var(--inga-text); box-shadow: 0 1px 4px var(--inga-shadow); font-weight: 600; }
+  #panel[data-mode="services"] .rank-columns { display: none; }
+  #panel[data-mode="services"] .service-header { border-bottom: 0; }
+  #panel[data-mode="services"] .service:has(.file[data-focused="true"], .file.ring-2) { border-color: var(--inga-impact); }
   #panel[data-mode="files"] .declarations { max-height: 250px; overflow-y: auto; scrollbar-width: thin; }
   #map-toolbar #reset-layout {
     padding: 3px 6px;
@@ -140,6 +144,25 @@ sheet.target.replaceSync(`
   .file-label { min-width: 0; }
   .file-heading .name { display: block; font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .file-directory { display: block; color: var(--inga-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  #file-tooltip {
+    position: fixed;
+    z-index: 100;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: 420px;
+    padding: 7px 10px;
+    border: 1px solid var(--inga-border);
+    border-radius: 6px;
+    background: var(--inga-panel);
+    color: var(--inga-text);
+    box-shadow: 0 4px 12px var(--inga-shadow);
+    pointer-events: none;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+  }
+  #file-tooltip[hidden] { display: none; }
+  #file-tooltip-name { font-weight: 650; }
+  #file-tooltip-directory { margin-top: 3px; font-size: 11px; color: var(--inga-muted); }
   .file-chevron { width: 14px; height: 14px; color: var(--inga-muted); transition: transform 120ms ease; }
   .file-heading[aria-expanded="true"] .file-chevron { transform: rotate(180deg); }
   .file-meta { grid-column: 2 / -1; display: flex; align-items: center; justify-content: space-between; gap: 4px; color: var(--inga-muted); font-size: 10px; }
@@ -223,8 +246,9 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
             <span><i class="legend-dot" style="background:var(--inga-impact)"></i>Selected impact</span>
             <span title="Arrows point from callers to the code they reference, including indirect dependencies">References</span>
             <div class="map-mode" role="group" aria-label="Detail level">
-              <button type="button" data-mode="files" aria-pressed="true" title="Group connections by file">Files</button>
-              <button type="button" data-mode="symbols" aria-pressed="false" title="Show individual declaration connections">Symbols</button>
+              <button type="button" data-mode="services" aria-pressed="false" title="Show service connections">Service</button>
+              <button type="button" data-mode="files" aria-pressed="true" title="Show file connections">File</button>
+              <button type="button" data-mode="symbols" aria-pressed="false" title="Show symbol connections">Symbol</button>
             </div>
             <button id="reset-layout" title="Reset graph layout" class="font-medium text-gray-700 hover:text-blue-600">Reset view</button>
           </div>
@@ -240,6 +264,11 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
           </button>
           <settings-popup id="settings-popup" class="absolute"></settings-popup>
         </div>
+      </div>
+
+      <div id="file-tooltip" role="tooltip" hidden>
+        <div id="file-tooltip-name"></div>
+        <div id="file-tooltip-directory"></div>
       </div>
 
       <template id="service-template">
@@ -289,6 +318,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.nodes = this.shadowRoot.querySelector('#nodes');
     this.edges = this.shadowRoot.querySelector('#edges');
     this.ports = this.shadowRoot.querySelector('#ports');
+    this.fileTooltip = this.shadowRoot.querySelector('#file-tooltip');
     this.serviceTemplate = this.shadowRoot.querySelector('#service-template');
     this.errorTemplate = this.shadowRoot.querySelector('#error-template');
     this.fileTemplate = this.shadowRoot.querySelector('#file-template');
@@ -317,18 +347,20 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.callbackFocusCleared = () => {};
 
     const modeButtons = this.shadowRoot.querySelectorAll('.map-mode button');
-    for (const button of modeButtons) {
-      button.addEventListener('click', () => {
-        this.focusEdges = button.dataset.mode === 'files';
-        this.renderer?.setHover(null);
-        this.panel.dataset.mode = button.dataset.mode;
-        for (const item of modeButtons) item.setAttribute('aria-pressed', String(item === button));
-        for (const file of this.nodes.querySelectorAll('.file')) {
-          this.setFileExpanded(file, !this.focusEdges || this.expandedFiles.has(file.dataset.key));
-        }
-        this.relayout();
-      });
-    }
+    const setDetail = (button) => {
+      const mode = button.dataset.mode;
+      if (this.panel.dataset.mode === mode) return;
+      this.fileTooltip.hidden = true;
+      this.focusEdges = mode !== 'symbols';
+      this.renderer?.setHover(null);
+      this.panel.dataset.mode = mode;
+      for (const item of modeButtons) item.setAttribute('aria-pressed', String(item === button));
+      for (const file of this.files) {
+        this.setFileExpanded(file, mode === 'symbols' || this.expandedFiles.has(file.dataset.key));
+      }
+      this.relayout(undefined, true);
+    };
+    modeButtons.forEach((button) => button.addEventListener('click', () => setDetail(button)));
     this.shadowRoot.querySelector('#reset-layout').addEventListener('click', () => {
       if (this.selectEntrypointState === selectState.SELECT) {
         this.callbackFocusCleared();
@@ -373,7 +405,10 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         this.refreshFileRows(entry.target);
       }
     }, { root: this, rootMargin: '160px' });
-    this.rowScroll = () => this.scheduleRows();
+    this.rowScroll = () => {
+      this.fileTooltip.hidden = true;
+      this.scheduleRows();
+    };
     this.addEventListener('scroll', this.rowScroll, { passive: true });
     if (this.graphs) this.scheduleRender();
   }
@@ -528,6 +563,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   render() {
+    this.fileTooltip.hidden = true;
     this.nodes.replaceChildren();
     this.declarations.clear();
     this.declarationPositions.clear();
@@ -580,15 +616,15 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.relayout(targetKey);
   }
 
-  relayout(targetKey) {
+  relayout(targetKey, immediate = false) {
     if (targetKey) {
       this.ensureDeclaration(targetKey);
       this.pendingTarget = targetKey;
     }
-    if (this.layoutFrame) return;
+    if (this.layoutFrame && !immediate) return;
     cancelAnimationFrame(this.portFrame);
     this.portFrame = null;
-    this.layoutFrame = requestAnimationFrame(() => {
+    const update = () => {
       this.layoutFrame = null;
       if (!this.graphs) return;
       const targetKey = this.pendingTarget;
@@ -597,9 +633,15 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       this.scheduleRows();
       const target = this.declarations.get(targetKey);
       const activeKey = this.selectEntrypointState === selectState.SELECT ? this.selectEntrypoint : this.selectDeclaration;
-      if (target && targetKey === activeKey) this.scrollToDeclaration(target);
+      if (target && targetKey === activeKey && this.panel.dataset.mode !== 'services') this.scrollToDeclaration(target);
       this.renderEdges();
-    });
+    };
+    if (immediate) {
+      cancelAnimationFrame(this.layoutFrame);
+      update();
+    } else {
+      this.layoutFrame = requestAnimationFrame(update);
+    }
   }
 
   ensureDeclaration(key) {
@@ -692,6 +734,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     const serviceRoot = document.importNode(this.serviceTemplate.content, true);
     const service = serviceRoot.querySelector('.service');
     service.dataset.service = g.service;
+    service.dataset.key = g.service;
     service.style.left = `${depth * 800 + 30}px`;
     service.style.top = `${i * 150 + 30}px`;
     service.querySelector('.service-name').textContent = g.service.split('/').filter(Boolean).pop() || g.service;
@@ -760,12 +803,19 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     file.dataset.test = String(isTestFile(pos.path));
     file.dataset.key = JSON.stringify([service, pos.path]);
     const parts = pos.path.split('/');
-    file.querySelector('.name').textContent = parts.pop();
-    file.querySelector('.file-directory').textContent = parts.join('/') || '.';
+    const name = parts.pop();
+    const directory = parts.join('/') || '.';
+    const heading = file.querySelector('.file-heading');
+    file.querySelector('.name').textContent = name;
+    file.querySelector('.file-directory').textContent = directory;
     file.querySelector('.file-count').textContent = `${pos.declarations.length} ${pos.declarations.length === 1 ? 'symbol' : 'symbols'}`;
     file.querySelector('.file-status').textContent = changed ? 'Changed' : isTestFile(pos.path) ? 'Test' : '';
-    file.querySelector('.file-heading').title = pos.path;
-    file.querySelector('.name').title = pos.path;
+    heading.setAttribute('aria-description', pos.path);
+    const showTooltip = () => this.showFileTooltip(heading, name, directory);
+    heading.addEventListener('mouseenter', showTooltip);
+    heading.addEventListener('focus', showTooltip);
+    heading.addEventListener('mouseleave', () => { this.fileTooltip.hidden = true; });
+    heading.addEventListener('blur', () => { this.fileTooltip.hidden = true; });
     file.dataset.path = pos.path;
     file.declarationList = file.querySelector('.declarations');
     file.declarationData = pos.declarations.map((dec) => ({ dec, key: graph.getPosKey(dec) }));
@@ -781,7 +831,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.setFileExpanded(file, !this.focusEdges || this.expandedFiles.has(file.dataset.key));
     file.addEventListener('mouseenter', () => { if (this.focusEdges) this.renderer?.setHover(file.dataset.key); });
     file.addEventListener('mouseleave', () => this.renderer?.setHover(null));
-    file.querySelector('.file-heading').addEventListener('click', () => {
+    heading.addEventListener('click', () => {
+      this.fileTooltip.hidden = true;
       const expanded = file.declarationList.hidden;
       if (expanded) this.expandedFiles.add(file.dataset.key);
       else this.expandedFiles.delete(file.dataset.key);
@@ -792,6 +843,25 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       this.refreshFileRows(file);
       if (this.focusEdges) this.scheduleConnections();
     }, { passive: true });
+  }
+
+  showFileTooltip(heading, name, directory) {
+    const tip = this.fileTooltip;
+    const anchor = heading.getBoundingClientRect();
+    const viewport = this.getBoundingClientRect();
+    const left = Math.max(0, viewport.left) + 8;
+    const right = Math.min(window.innerWidth, viewport.right) - 8;
+    const top = Math.max(0, viewport.top) + 8;
+    const bottom = Math.min(window.innerHeight, viewport.bottom) - 8;
+    this.shadowRoot.querySelector('#file-tooltip-name').textContent = name;
+    this.shadowRoot.querySelector('#file-tooltip-directory').textContent = directory;
+    tip.style.maxWidth = `${Math.max(0, Math.min(420, right - left))}px`;
+    tip.hidden = false;
+    const { width, height } = tip.getBoundingClientRect();
+    const below = anchor.bottom + 5;
+    const y = below + height <= bottom ? below : anchor.top - height - 5;
+    tip.style.left = `${Math.max(left, Math.min(anchor.left, right - width))}px`;
+    tip.style.top = `${Math.max(top, Math.min(y, bottom - height))}px`;
   }
 
   mountDeclaration(file, index) {
@@ -840,8 +910,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     if (!info) return null;
     const { file, index } = info;
     const list = file.declarationList;
-    let endpoint = file;
-    if (!list.hidden) {
+    let endpoint = this.panel.dataset.mode === 'services' ? file.closest('.service') : file;
+    if (endpoint === file && !list.hidden) {
       if (!listBounds.has(file)) listBounds.set(file, { bounds: list.getBoundingClientRect(), scrollTop: list.scrollTop, clientTop: list.clientTop });
       const { bounds, scrollTop, clientTop } = listBounds.get(file);
       const top = bounds.top + clientTop + declarationPadding + index * declarationHeight - scrollTop;
@@ -881,29 +951,44 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       if (declaration && !this.relatedKeys.has(key)) declaration.dataset.related = 'true';
     }
     this.relatedKeys = related;
-    const routes = routeFileEdges([...pairs.values()], this.panel.getBoundingClientRect());
+    const serviceMode = this.panel.dataset.mode === 'services';
+    const routeEdges = serviceMode ? routeServiceEdges : routeFileEdges;
+    const cards = serviceMode ? [...this.nodes.querySelectorAll('.service:not([hidden])')] : [...this.files];
+    const routes = routeEdges([...pairs.values()], this.panel.getBoundingClientRect(), cards);
     this.routes = routes;
     this.renderer.setRoutes(routes, { files: this.focusEdges, changedSelection: Boolean(this.selectDeclaration), focused: this.selectEntrypointState === selectState.SELECT });
     this.renderPorts(routes, endpointCache, listBounds);
+    this.renderer.flush();
   }
 
   renderPorts(routes, endpointCache = new Map(), listBounds = new Map()) {
     if (!this.renderer) return;
+    if (this.panel.dataset.mode === 'services') {
+      this.renderer.setPorts([]);
+      return;
+    }
     const ports = new Map();
+    const portKey = (endpoint, side) => JSON.stringify([endpoint.dataset.key, side]);
     const panel = this.panel.getBoundingClientRect();
     for (const route of routes) {
-      for (const [endpoint, symbol, position] of [[route.from, route.fromSymbol, route.start], [route.to, route.toSymbol, route.end]]) {
+      for (const [endpoint, symbol, position, side] of [
+        [route.from, route.fromSymbol, route.start, route.sourceSide],
+        [route.to, route.toSymbol, route.end, route.targetSide],
+      ]) {
         if (!symbol) continue;
-        const existing = ports.get(endpoint);
+        const key = portKey(endpoint, side);
+        const existing = ports.get(key);
         if (existing) existing.selected ||= route.selected;
-        else ports.set(endpoint, { position, selected: route.selected });
+        else ports.set(key, { position, selected: route.selected });
       }
     }
     for (const key of new Set([...this.searchingKeys, ...this.progressKeys])) {
       const endpoint = this.edgeEndpoint(key, endpointCache, listBounds);
       if (!endpoint) continue;
-      if (ports.has(endpoint)) ports.get(endpoint).searching = true;
-      else ports.set(endpoint, { position: symbolPortPosition(endpoint, 'right', panel), searching: true });
+      const rightKey = portKey(endpoint, 'right');
+      const existing = ports.get(rightKey) || ports.get(portKey(endpoint, 'left'));
+      if (existing) existing.searching = true;
+      else ports.set(rightKey, { position: symbolPortPosition(endpoint, 'right', panel), searching: true });
     }
     this.renderer.setPorts([...ports.values()]);
   }

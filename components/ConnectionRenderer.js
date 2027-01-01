@@ -104,6 +104,13 @@ export default class ConnectionRenderer {
     });
   }
 
+  // Commit freshly measured routes and ports in the same frame as the cards.
+  flush() {
+    cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.draw(performance.now());
+  }
+
   viewport() {
     const left = this.host.scrollLeft, top = this.host.scrollTop;
     const width = Math.max(1, this.host.clientWidth), height = Math.max(1, this.host.clientHeight);

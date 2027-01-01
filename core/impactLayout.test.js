@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { edgeArrowPath, rankFiles, routeFileEdges, symbolPortPosition } from './impactLayout.js';
+import { edgeArrowPath, rankFiles, routeFileEdges, routeServiceEdges, symbolPortPosition } from './impactLayout.js';
 
 const file = (path) => ({ path });
 const connection = (from, to) => ({ origins: [file(from)], entrypoint: file(to) });
@@ -68,7 +68,7 @@ test('routes adjacent and same-rank edges in a gutter and long edges above inter
   assert.ok(reverse[1][4] > 100 && reverse[1][4] < 180);
 });
 
-test('shares one symbol port across incoming and outgoing connections', () => {
+test('shares incoming references on the left and outgoing references on the right', () => {
   const columns = [
     { left: 40, right: 140 }, { left: 220, right: 320 }, { left: 400, right: 500 },
   ];
@@ -92,12 +92,12 @@ test('shares one symbol port across incoming and outgoing connections', () => {
   const c = symbol(2, 140);
   const edges = [{ from: a, to: b }, { from: b, to: c }, { from: c, to: b }];
   const [incoming, outgoing, returning] = routeFileEdges(edges, { left: 0, top: 0 });
-  assert.deepEqual(incoming.end, outgoing.start);
-  assert.deepEqual(returning.end, outgoing.start);
+  assert.deepEqual(incoming.end, { x: 234, edgeX: 220, y: 127 });
+  assert.deepEqual(returning.end, incoming.end);
   assert.deepEqual(outgoing.start, { x: 306, edgeX: 320, y: 127 });
-  assert.ok(incoming.path.endsWith('V 127 H 306'));
+  assert.ok(incoming.path.endsWith('V 127 H 234'));
   assert.ok(outgoing.path.startsWith('M 306 127'));
-  assert.ok(incoming.path.match(/V (\d+(?:\.\d+)?) H/)[1] < 80);
+  assert.ok(returning.path.match(/V (\d+(?:\.\d+)?) H/)[1] < 80);
 });
 
 test('branches from the same symbol share a trunk to distinct ports on one file', () => {
@@ -165,4 +165,37 @@ test('reads each geometry rectangle once even for thousands of routes', () => {
   const routes = routeFileEdges(left.flatMap((from) => right.map((to) => ({ from, to }))), { left: 0, top: 0 });
   assert.equal(routes.length, 4096);
   assert.equal(reads, 130);
+});
+
+
+test('service connections use straight and short orthogonal paths unless a card blocks them', () => {
+  const card = (left, top) => ({ getBoundingClientRect: () => ({ left, right: left + 100, top, bottom: top + 50, height: 50 }) });
+  const a = card(20, 100);
+  const b = card(400, 100);
+  const c = card(400, 180);
+  const obstacle = card(210, 100);
+  const panel = { left: 0, top: 0 };
+  assert.equal(routeServiceEdges([{ from: a, to: b }], panel)[0].path, 'M 120 125 H 400');
+  assert.equal(routeServiceEdges([{ from: a, to: c }], panel)[0].path, 'M 120 125 H 260 V 205 H 400');
+  const blocked = routeServiceEdges([{ from: a, to: b }], panel, [a, b, obstacle])[0];
+  assert.match(blocked.path, /V 88 H/);
+});
+
+test('file connections across service boundaries avoid the upper corridor when unobstructed', () => {
+  const panel = { left: 0, top: 0 };
+  function card(left, top) {
+    const rect = { left, right: left + 100, top, bottom: top + 50, height: 50 };
+    const element = { getBoundingClientRect: () => rect };
+    const service = { querySelectorAll: () => [element], querySelector: () => element };
+    const result = { ...element, dataset: { rank: '0' }, closest: (selector) => selector === '.service' ? service : result };
+    return result;
+  }
+  const a = card(20, 100);
+  const b = card(400, 100);
+  const c = card(400, 180);
+  const obstacle = card(210, 100);
+  assert.equal(routeFileEdges([{ from: a, to: b }], panel)[0].path, 'M 120 125 H 400');
+  assert.equal(routeFileEdges([{ from: a, to: c }], panel)[0].path, 'M 120 125 H 260 V 205 H 400');
+  const blocked = routeFileEdges([{ from: a, to: b }], panel, [a, b, obstacle])[0];
+  assert.match(blocked.path, /V 69 H/);
 });

@@ -106,11 +106,44 @@ export function edgeArrowPath(route, reverse = false) {
   return `M ${tail} ${port.y - 3} L ${tip} ${port.y} L ${tail} ${port.y + 3}`;
 }
 
-// File headers distribute their connections. Each visible symbol instead owns
-// one port, shared by every incoming and outgoing edge. When a shared port
-// faces away from an adjacent rank, the outer corridor keeps the route clear
-// of the intervening card.
-export function routeFileEdges(edges, panel) {
+// Try a short orthogonal connection before reserving an outer corridor.
+// Work from the card boundaries so the symbol's in-card lead stays intact.
+function shortConnection(start, end, sourceSide, targetSide, obstacles, gutter) {
+  const from = { x: start.edgeX ?? start.x, y: start.y };
+  const to = { x: end.edgeX ?? end.x, y: end.y };
+  const rightward = sourceSide === 'right' && targetSide === 'left' && from.x <= to.x;
+  const leftward = sourceSide === 'left' && targetSide === 'right' && from.x >= to.x;
+  if (!rightward && !leftward) return null;
+  const low = Math.min(from.x, to.x);
+  const high = Math.max(from.x, to.x);
+  const horizontalClear = (x1, x2, y) => !obstacles.some((rect) =>
+    y > rect.top - 4 && y < rect.bottom + 4 && Math.min(x1, x2) < rect.right + 4 && Math.max(x1, x2) > rect.left - 4);
+  const verticalClear = (x, y1, y2) => !obstacles.some((rect) =>
+    x > rect.left - 4 && x < rect.right + 4 && Math.min(y1, y2) < rect.bottom + 4 && Math.max(y1, y2) > rect.top - 4);
+  if (from.y === to.y && horizontalClear(from.x, to.x, from.y)) {
+    return `M ${start.x} ${start.y} H ${end.x}`;
+  }
+  for (const x of [(low + high) / 2, gutter, low + 8, high - 8]) {
+    if (x <= low || x >= high) continue;
+    if (horizontalClear(from.x, x, from.y) && verticalClear(x, from.y, to.y) && horizontalClear(x, to.x, to.y)) {
+      return `M ${start.x} ${start.y} H ${x} V ${end.y} H ${end.x}`;
+    }
+  }
+  return null;
+}
+
+function obstacleBounds(cards, boundsOf, panel) {
+  return [...cards].map((card) => {
+    const rect = boundsOf(card);
+    return { card, left: rect.left - panel.left, right: rect.right - panel.left,
+      top: rect.top - panel.top, bottom: (rect.bottom ?? rect.top + rect.height) - panel.top };
+  });
+}
+
+// File headers distribute connections according to their position. Symbols
+// receive references on the left and send them on the right. The outer
+// corridor keeps backward and same-rank connections clear of the cards.
+export function routeFileEdges(edges, panel, cards) {
   // Read each DOM rectangle at most once in this routing pass.
   const rects = new Map();
   const boundsOf = (element) => {
@@ -128,7 +161,7 @@ export function routeFileEdges(edges, panel) {
     }
     return anchors.get(endpoint);
   };
-  const preferences = new Map();
+  const symbols = new Set();
   const routes = edges.map((edge) => {
     const sourceFile = edge.from.closest('.file');
     const targetFile = edge.to.closest('.file');
@@ -138,35 +171,19 @@ export function routeFileEdges(edges, panel) {
     const fromRank = Number(sourceFile.dataset.rank);
     const toRank = Number(targetFile.dataset.rank);
     const forward = sameService ? fromRank <= toRank : anchor(edge.from).left <= anchor(edge.to).left;
-    const sourceSide = forward ? 'right' : 'left';
-    const targetSide = sameService && fromRank === toRank ? 'right' : forward ? 'left' : 'right';
     const fromSymbol = edge.from !== sourceFile;
     const toSymbol = edge.to !== targetFile;
-    for (const [endpoint, side, symbol] of [[edge.from, sourceSide, fromSymbol], [edge.to, targetSide, toSymbol]]) {
-      if (!symbol) continue;
-      if (!preferences.has(endpoint)) preferences.set(endpoint, { left: 0, right: 0, selectedLeft: 0, selectedRight: 0 });
-      const preference = preferences.get(endpoint);
-      preference[side] += 1;
-      if (edge.selected) {
-        if (side === 'left') preference.selectedLeft += 1;
-        else preference.selectedRight += 1;
-      }
-    }
+    const sourceSide = fromSymbol || forward ? 'right' : 'left';
+    const targetSide = toSymbol ? 'left' : sameService && fromRank === toRank ? 'right' : forward ? 'left' : 'right';
+    if (fromSymbol) symbols.add(edge.from);
+    if (toSymbol) symbols.add(edge.to);
     return { ...edge, sourceFile, targetFile, source, target, sameService, fromRank, toRank, sourceSide, targetSide, fromSymbol, toSymbol };
   });
-  const preferredSide = (endpoint, side) => {
-    const preference = preferences.get(endpoint);
-    if (!preference) return side;
-    const difference = preference.selectedRight - preference.selectedLeft || preference.right - preference.left;
-    return difference >= 0 ? 'right' : 'left';
-  };
   const ports = new Map();
   const lanes = new Map();
   const corridors = new Map();
   const bundles = new Map();
   for (const route of routes) {
-    route.sourceSide = preferredSide(route.from, route.sourceSide);
-    route.targetSide = preferredSide(route.to, route.targetSide);
     route.sourceGutter = route.fromRank - (route.sourceSide === 'left' ? 1 : 0);
     route.targetGutter = route.toRank - (route.targetSide === 'left' ? 1 : 0);
     route.bundle = {};
@@ -206,7 +223,7 @@ export function routeFileEdges(edges, panel) {
   }
   const port = (endpoint, side, route) => {
     const rect = anchor(endpoint);
-    if (preferences.has(endpoint)) {
+    if (symbols.has(endpoint)) {
       const edgeX = rect[side] - panel.left;
       return { x: edgeX + (side === 'left' ? 14 : -14), edgeX, y: rect.top - panel.top + rect.height / 2 };
     }
@@ -231,13 +248,19 @@ export function routeFileEdges(edges, panel) {
     if (!serviceTop.has(service)) serviceTop.set(service, boundsOf(service.querySelector('.rank-columns')).top);
     return serviceTop.get(service);
   };
+  const crossService = routes.some((route) => !route.sameService);
+  const obstacles = crossService ? obstacleBounds(cards || new Set(routes.flatMap((route) => [route.sourceFile, route.targetFile])), boundsOf, panel) : [];
   return routes.map((route) => {
     const start = port(route.from, route.sourceSide, route);
     const end = port(route.to, route.targetSide, route);
     const first = laneX(route, route.source, route.sourceGutter);
     const last = laneX(route, route.target, route.targetGutter);
+    const direct = route.sameService ? null : shortConnection(start, end, route.sourceSide, route.targetSide,
+      obstacles.filter(({ card }) => card !== route.sourceFile && card !== route.targetFile), first);
     let path;
-    if (route.sameService && route.sourceGutter === route.targetGutter) {
+    if (direct) {
+      path = direct;
+    } else if (route.sameService && route.sourceGutter === route.targetGutter) {
       path = `M ${start.x} ${start.y} H ${first} V ${end.y} H ${end.x}`;
     } else {
       const top = Math.min(topOf(route.source), topOf(route.target)) - panel.top;
@@ -245,5 +268,32 @@ export function routeFileEdges(edges, panel) {
       path = `M ${start.x} ${start.y} H ${first} V ${y} H ${last} V ${end.y} H ${end.x}`;
     }
     return { ...route, path, start, end };
+  });
+}
+
+// At service level, aggregate references between service cards and route them
+// directly around the visible card boundaries.
+export function routeServiceEdges(edges, panel, cards = new Set(edges.flatMap(({ from, to }) => [from, to]))) {
+  const bounds = new Map([...cards].map((card) => [card, card.getBoundingClientRect()]));
+  const obstacles = obstacleBounds(cards, (card) => bounds.get(card), panel);
+  return edges.map((edge) => {
+    const source = bounds.get(edge.from);
+    const target = bounds.get(edge.to);
+    const sameColumn = source.left === target.left;
+    const forward = source.left <= target.left;
+    const sourceSide = forward ? 'right' : 'left';
+    const targetSide = sameColumn ? 'right' : forward ? 'left' : 'right';
+    const start = { x: source[sourceSide] - panel.left, y: source.top - panel.top + source.height / 2 };
+    const end = { x: target[targetSide] - panel.left, y: target.top - panel.top + target.height / 2 };
+    const gutter = sameColumn ? Math.max(start.x, end.x) + 24 : (start.x + end.x) / 2;
+    const others = obstacles.filter(({ card }) => card !== edge.from && card !== edge.to);
+    const direct = shortConnection(start, end, sourceSide, targetSide, others, gutter);
+    const first = start.x + (sourceSide === 'right' ? 12 : -12);
+    const last = end.x + (targetSide === 'right' ? 12 : -12);
+    const top = Math.min(source.top - panel.top, target.top - panel.top, ...others.map((rect) => rect.top)) - 12;
+    const path = direct || (sameColumn
+      ? `M ${start.x} ${start.y} H ${gutter} V ${end.y} H ${end.x}`
+      : `M ${start.x} ${start.y} H ${first} V ${top} H ${last} V ${end.y} H ${end.x}`);
+    return { ...edge, sourceFile: edge.from, targetFile: edge.to, sourceSide, targetSide, start, end, path };
   });
 }
