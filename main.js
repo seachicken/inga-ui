@@ -7,7 +7,7 @@ import ServiceGraph from './components/ServiceGraph.js';
 import SettingsPopup from './components/SettingsPopup.js';
 import TreeItem from './components/TreeItem.js';
 import graph from './core/graph.js';
-import sort, { fileType } from './core/sort.js';
+import { createReportModel } from './core/reportModel.js';
 import { reconcileEditState, selectState } from './core/state.js';
 
 install(config);
@@ -35,7 +35,12 @@ let reportErrorHash = '';
 let state = {};
 let stateHash = '';
 let entrypointTree = [];
-let selectedFileIndex = 0;
+let lastReportText;
+let lastReportTag;
+let reloadRevision = 0;
+let lastAppliedReport;
+let reportWorker;
+const pendingReports = new Map();
 let enableSync = false;
 
 const hashParams = new URLSearchParams(window.location.hash.slice(1));
@@ -107,11 +112,18 @@ function connectWebSocket() {
 }
 
 async function loadReport() {
-  const response = await fetch(reportUrl, { cache: 'no-cache' });
+  const options = { cache: 'no-cache' };
+  if (wsPort && hasLocalReport && lastReportTag) options.headers = { 'If-None-Match': lastReportTag };
+  const response = await fetch(reportUrl, options);
   if (!response.ok) {
     return null;
   }
-  const obj = await response.json();
+  const raw = await response.text();
+  const tag = response.headers.get('ETag');
+  if (raw === lastReportText) { lastReportTag = tag; return null; }
+  const obj = JSON.parse(raw);
+  lastReportText = raw;
+  lastReportTag = tag;
   if (obj.version !== supportedReportVersion) {
     return {};
   }
@@ -139,12 +151,6 @@ async function loadState() {
   return response.json();
 }
 
-function filterSearchingKeys(results) {
-  return results
-    .filter((r) => r.type === 'searching')
-    .map((r) => graph.getPosKey(r.entrypoint ? r.entrypoint : r.origin));
-}
-
 function updateAnalysisIndicator() {
   const indicator = document.querySelector('#analysis-progress');
   const message = indicator.querySelector('.analysis-message');
@@ -159,153 +165,176 @@ function updateAnalysisIndicator() {
   message.textContent = loading ? 'Analyzing changes…' : failure ? `Analysis failed: ${failure}` : 'No impacted entrypoints';
 }
 
-function reload(reportObj, restoreSelection = true) {
+function requestReportModel(reportObj, revision) {
+  try {
+    if (!reportWorker) {
+      reportWorker = new Worker(new URL('./core/reportWorker.js', import.meta.url), { type: 'module' });
+      reportWorker.onmessage = ({ data }) => {
+        const request = pendingReports.get(data.revision);
+        if (!request) return;
+        pendingReports.delete(data.revision);
+        if (data.error) request.reject(new Error(data.error));
+        else request.resolve(data.model);
+      };
+      reportWorker.onerror = (error) => {
+        for (const request of pendingReports.values()) request.reject(error);
+        pendingReports.clear();
+        reportWorker.terminate();
+        reportWorker = null;
+      };
+    }
+    return new Promise((resolve, reject) => {
+      pendingReports.set(revision, { resolve, reject });
+      reportWorker.postMessage({ report: reportObj, revision });
+    }).catch(() => createReportModel(reportObj));
+  } catch {
+    return Promise.resolve(createReportModel(reportObj));
+  }
+}
+
+async function reload(reportObj, restoreSelection = true) {
+  const revision = ++reloadRevision;
+  if (lastAppliedReport === reportObj && document.querySelector('#service-graph')) {
+    const serviceGraph = document.querySelector('#service-graph');
+    serviceGraph.setAttribute('enablesync', String(enableSync));
+    serviceGraph.setAttribute('state', JSON.stringify(state));
+    return;
+  }
+  const model = await requestReportModel(reportObj, revision);
+  if (revision !== reloadRevision) return;
   const previousTree = document.querySelector('#entrypoint-tree')?.captureView();
   const previousScroll = document.querySelector('#entrypoint-list')?.scrollTop || 0;
   const previousQuery = document.querySelector('#entrypoint-search')?.value || '';
-  const previousWidth = document.querySelector('#entrypoint-nav')?.style.flexBasis || '';
-  const results = reportObj?.results || [];
-  const uniqueKeys = new Set();
-  const flatResults = results
-    .flatMap((r) => r)
-    .filter((r) => {
-      const key = `${graph.getPosKey(r.entrypoint)}_${graph.getPosKey(r.origin)}`;
-      const isUnique = !uniqueKeys.has(key);
-      uniqueKeys.add(key);
-      return isUnique;
-    });
-
-  entrypointTree = sort.getFilePoss(flatResults
-    .filter((p) => p.type === 'entrypoint'));
-  const graphsByDefinition = results.map((r) => graph.create(r));
-  const filesChangedKeys = new Set(graphsByDefinition
-    .flatMap((g) => graph.findLeafPoss(g).map((p) => graph.getPosKey(p))));
-  const graphs = graph.create(flatResults);
-  selectedFileIndex = entrypointTree.findIndex((p) => p.type === fileType.FILE);
-
-  document.querySelector('#app').innerHTML = `
-    <div class="absolute flex w-full h-full">
-      <button id="refresh-button" class="flex items-center fixed mt-2 z-50 inset-x-0 max-w-max mx-auto bg-blue-500 text-white rounded-full px-3 py-1 hidden">
-        <div class="fill-white mr-1">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"></path></svg>
-        </div>
-        Refresh
-      </button>
-      <aside id="entrypoint-nav">
-        <div class="entrypoint-header">
-          <div class="entrypoint-title">Impacted entrypoints <span>${entrypointTree.reduce((sum, item) => sum + (item.declarations?.length || 0), 0)}</span></div>
-          <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter entrypoints" aria-label="Filter entrypoints" /></label>
-        </div>
-        <div id="entrypoint-list"><file-tree id="entrypoint-tree" src=${JSON.stringify(entrypointTree)} repourl="${repoUrl}" headsha="${headSha}" defaultindex="${selectedFileIndex}"></file-tree></div>
-      </aside>
-      <div id="separator" class="cursor-col-resize border-1"></div>
-      <service-graph id="service-graph" class="flex-1 overflow-auto bg-gray-100" src=${JSON.stringify(graphs)} errors=${JSON.stringify(reportError.errors || [])} callerhints=${JSON.stringify(callerHints)} fileschangedkeys=${JSON.stringify([...filesChangedKeys])} searchingkeys=${JSON.stringify(filterSearchingKeys(flatResults))} enablesync="${enableSync}" state=${JSON.stringify(state)} repourl="${repoUrl}" prnumber="${prNumber}"></service-graph>
-      <popup-list id="connection-selector" class="absolute hidden z-40" title="Add caller hint"></popup-list>
-    </div>
-  `;
+  entrypointTree = model.entrypointTree;
+  const initialized = Boolean(document.querySelector('#entrypoint-tree'));
+  if (!initialized) {
+    document.querySelector('#app').innerHTML = `
+      <div class="absolute flex w-full h-full">
+        <button id="refresh-button" class="flex items-center fixed mt-2 z-50 inset-x-0 max-w-max mx-auto bg-blue-500 text-white rounded-full px-3 py-1 hidden">
+          <div class="fill-white mr-1">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"></path></svg>
+          </div>
+          Refresh
+        </button>
+        <aside id="entrypoint-nav">
+          <div class="entrypoint-header">
+            <div class="entrypoint-title">Impacted entrypoints <span></span></div>
+            <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter entrypoints" aria-label="Filter entrypoints" /></label>
+          </div>
+          <div id="entrypoint-list"><file-tree id="entrypoint-tree"></file-tree></div>
+        </aside>
+        <div id="separator" class="cursor-col-resize border-1"></div>
+        <service-graph id="service-graph" class="flex-1 overflow-auto bg-gray-100"></service-graph>
+        <popup-list id="connection-selector" class="absolute hidden z-40" title="Add caller hint"></popup-list>
+      </div>
+    `;
+  }
 
   const entrypointNav = document.querySelector('#entrypoint-nav');
   const entrypointTreeView = document.querySelector('#entrypoint-tree');
   const entrypointList = document.querySelector('#entrypoint-list');
   const entrypointSearch = document.querySelector('#entrypoint-search');
-  entrypointNav.style.flexBasis = previousWidth;
-  entrypointSearch.value = previousQuery;
+  const separator = document.querySelector('#separator');
+  const serviceGraph = document.querySelector('#service-graph');
+  const connectionSelector = document.querySelector('#connection-selector');
+  document.querySelector('.entrypoint-title span').textContent = entrypointTree.reduce((sum, item) => sum + (item.declarations?.length || 0), 0);
+  entrypointTreeView.setData(entrypointTree, repoUrl, headSha, model.selectedFileIndex);
   entrypointTreeView.restoreExpansion(previousTree);
   entrypointTreeView.filter(previousQuery);
   entrypointList.scrollTop = previousScroll;
-  entrypointSearch.addEventListener('input', () => {
-    entrypointTreeView.filter(entrypointSearch.value);
-    entrypointList.scrollTop = 0;
-  });
-  const separator = document.querySelector('#separator');
-  const serviceGraph = document.querySelector('#service-graph');
+  serviceGraph.setAttribute('enablesync', String(enableSync));
   serviceGraph.setAttribute('analysisprogress', JSON.stringify(analysisProgress));
-  const connectionSelector = document.querySelector('#connection-selector');
+  serviceGraph.setData({ ...model, errors: reportError.errors || [], callerHints, repoUrl, prNumber, state });
+  lastAppliedReport = reportObj;
+  if (!initialized) {
+    entrypointSearch.addEventListener('input', () => {
+      entrypointTreeView.filter(entrypointSearch.value);
+      entrypointList.scrollTop = 0;
+    });
+    entrypointTreeView.addEventListener('itemselect', (e) => {
+      serviceGraph.setAttribute(
+        'entrypointselect',
+        JSON.stringify({
+          state: e.detail.state,
+          posKey: graph.getPosKey(entrypointTree[e.detail.fileIndex]
+            .declarations[e.detail.declarationIndex]),
+        }),
+      );
+    });
 
-  entrypointTreeView.addEventListener('itemselect', (e) => {
-    serviceGraph.setAttribute(
-      'entrypointselect',
-      JSON.stringify({
-        state: e.detail.state,
-        posKey: graph.getPosKey(entrypointTree[e.detail.fileIndex]
-          .declarations[e.detail.declarationIndex]),
-      }),
-    );
-  });
+    serviceGraph.onFocusCleared = () => entrypointTreeView.clearSelection();
 
-  serviceGraph.onFocusCleared = () => entrypointTreeView.clearSelection();
-  if (restoreSelection) entrypointTreeView.restoreSelection(previousTree);
-
-  serviceGraph.onStateChanged = (s) => {
-    enableSync = s === selectState.SELECT;
-    if (s === selectState.SELECT) {
-      initLoad();
-
-    } else {
-      state = {};
-      stateHash = '';
-    }
-  };
-  serviceGraph.onConnectionPressed = (target, dom) => {
-    connectionTarget = target;
-    webSocket?.send(JSON.stringify({
-      method: 'getConnectionPaths',
-      serverPath: connectionTarget,
-    }));
-    connectionSelector.style.left = `${dom.getBoundingClientRect().left}px`;
-    connectionSelector.style.top = `${dom.getBoundingClientRect().bottom}px`;
-    connectionSelector.classList.remove('hidden');
-  };
-  serviceGraph.onDeclarationPressed = (dec) => {
-    webSocket?.send(JSON.stringify({
-      method: 'openFile',
-      path: dec.path,
-      line: dec.line,
-      offset: dec.offset,
-    }));
-  };
-
-  connectionSelector.onClose = (items) => {
-    if (connectionTarget) {
-      let clientPaths = [];
-      if (!items.find((i) => i.name === connectionNoCaller)) {
-        clientPaths = items.map((i) => i.name);
-        if (clientPaths.length === 0) {
-          clientPaths = null;
-        }
+    serviceGraph.onStateChanged = (s) => {
+      enableSync = s === selectState.SELECT;
+      if (s === selectState.SELECT) {
+        initLoad().catch(() => {});
+      } else {
+        state = {};
+        stateHash = '';
       }
+    };
+    serviceGraph.onConnectionPressed = (target, dom) => {
+      connectionTarget = target;
       webSocket?.send(JSON.stringify({
-        method: 'addConnectionPaths',
+        method: 'getConnectionPaths',
         serverPath: connectionTarget,
-        clientPaths,
       }));
+      connectionSelector.style.left = `${dom.getBoundingClientRect().left}px`;
+      connectionSelector.style.top = `${dom.getBoundingClientRect().bottom}px`;
+      connectionSelector.classList.remove('hidden');
+    };
+    serviceGraph.onDeclarationPressed = (dec) => {
       webSocket?.send(JSON.stringify({
-        method: 'getCallerHints',
+        method: 'openFile',
+        path: dec.path,
+        line: dec.line,
+        offset: dec.offset,
       }));
-      connectionTarget = null;
-    }
-    connectionSelector.classList.add('hidden');
-  };
-
-  separator.addEventListener('mousedown', () => {
-    const risizeSeperator = (e) => {
-      entrypointNav.style.flexBasis = `${Math.min(window.innerWidth - 240, Math.max(180, e.clientX))}px`;
     };
 
-    document.addEventListener('mousemove', risizeSeperator);
-    document.addEventListener('mouseup', () => {
-      document.removeEventListener('mousemove', risizeSeperator);
+    connectionSelector.onClose = (items) => {
+      if (connectionTarget) {
+        let clientPaths = [];
+        if (!items.find((i) => i.name === connectionNoCaller)) {
+          clientPaths = items.map((i) => i.name);
+          if (clientPaths.length === 0) {
+            clientPaths = null;
+          }
+        }
+        webSocket?.send(JSON.stringify({
+          method: 'addConnectionPaths',
+          serverPath: connectionTarget,
+          clientPaths,
+        }));
+        webSocket?.send(JSON.stringify({
+          method: 'getCallerHints',
+        }));
+        connectionTarget = null;
+      }
+      connectionSelector.classList.add('hidden');
+    };
+
+    separator.addEventListener('mousedown', () => {
+      const risizeSeperator = (e) => {
+        entrypointNav.style.flexBasis = `${Math.min(window.innerWidth - 240, Math.max(180, e.clientX))}px`;
+      };
+
+      document.addEventListener('mousemove', risizeSeperator);
+      document.addEventListener('mouseup', () => {
+        document.removeEventListener('mousemove', risizeSeperator);
+      }, { once: true });
     });
-  });
 
-  document.querySelector('#refresh-button').addEventListener('click', () => {
-    reload(report);
-    document.querySelector('#refresh-button').classList.add('hidden');
-  });
+    document.querySelector('#refresh-button').addEventListener('click', async () => {
+      await reload(report);
+      document.querySelector('#refresh-button').classList.add('hidden');
+    });
 
-  if (wsPort) {
-    connectWebSocket();
+    if (wsPort) {
+      connectWebSocket();
+    }
   }
+  if (restoreSelection) entrypointTreeView.restoreSelection(previousTree);
 }
 
 async function digest(msg) {
@@ -331,14 +360,14 @@ async function initLoad() {
   }
   reportHash = await digest(JSON.stringify(report));
   reportErrorHash = await digest(JSON.stringify(reportError));
-  reload(report);
+  await reload(report);
   updateAnalysisIndicator();
 }
 
 updateAnalysisIndicator();
 initLoad().catch(() => {
   // A temporary report load failure will be retried by the local report poll.
-  reload(report);
+  reload(report).catch(() => {});
 });
 
 if (wsPort && repoUrl.length === 0 && hasLocalReport) {
@@ -388,7 +417,7 @@ if (repoUrl.length === 0 && hasLocalReport) {
         reportErrorHash = newReportErrorHash;
       }
       if (reportChanged && enableSync) {
-        reload(report, !stateChanged || !state?.didChange);
+        await reload(report, !stateChanged || !state?.didChange);
       } else {
         if (reportChanged) document.querySelector('#refresh-button')?.classList.remove('hidden');
         const serviceGraph = document.querySelector('#service-graph');

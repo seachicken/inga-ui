@@ -149,3 +149,20 @@ test('keeps terminal arrows aligned with reference and reverse impact flows', ()
   assert.equal(edgeArrowPath(route), 'M 172.5 32 L 178.5 35 L 172.5 38');
   assert.equal(edgeArrowPath(route, true), 'M 107.5 22 L 101.5 25 L 107.5 28');
 });
+
+test('reads each geometry rectangle once even for thousands of routes', () => {
+  let reads = 0;
+  const rect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  const element = (bounds) => ({ getBoundingClientRect() { reads += 1; return bounds; } });
+  const columns = [element(rect(0, 80, 190, 3200)), element(rect(274, 80, 190, 3200))];
+  const service = { querySelectorAll: () => columns };
+  const card = (rank, index) => {
+    const node = { ...element(rect(rank * 274, 80 + index * 50, 190, 40)), dataset: { rank: String(rank) }, closest: (selector) => selector === '.file' ? node : service };
+    return node;
+  };
+  const left = Array.from({ length: 64 }, (_, index) => card(0, index));
+  const right = Array.from({ length: 64 }, (_, index) => card(1, index));
+  const routes = routeFileEdges(left.flatMap((from) => right.map((to) => ({ from, to }))), { left: 0, top: 0 });
+  assert.equal(routes.length, 4096);
+  assert.equal(reads, 130);
+});

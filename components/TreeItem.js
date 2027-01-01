@@ -46,6 +46,7 @@ export default class TreeItem extends withTwind(HTMLElement) {
     `;
 
     this.callbackStateChanged = () => {};
+    this.callbackExpandChanged = () => {};
   }
 
   get expand() {
@@ -87,25 +88,34 @@ export default class TreeItem extends withTwind(HTMLElement) {
     this.callbackStateChanged = callback;
   }
 
+  set onExpandChanged(callback) {
+    this.callbackExpandChanged = callback;
+  }
+
+  setExpandable() {
+    this.shadowRoot.querySelector('#expand-icon').classList.remove('invisible');
+  }
+
   appendChild(child) {
     const children = this.shadowRoot.querySelector('#children');
     children.appendChild(child);
-    const expandIcon = this.shadowRoot.querySelector('#expand-icon');
-    expandIcon.classList.remove('invisible');
+    this.setExpandable();
   }
 
   connectedCallback() {
     super.connectedCallback();
+    if (this.listenersInstalled) return;
+    this.listenersInstalled = true;
 
     const item = this.shadowRoot.querySelector('#item');
-    if (!this.hasAttribute('expand')) this.expand = true;
+    if (!this.activable && !this.hasAttribute('expand')) this.expand = true;
     item.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       item.click();
     });
     if (!this.activable) {
-      item.addEventListener('click', () => { this.expand = !this.expand; });
+      item.addEventListener('click', () => { this.expand = !this.expand; this.callbackExpandChanged(this.expand); });
     } else {
       item.setAttribute('aria-pressed', String(this.active));
       item.addEventListener('click', () => {

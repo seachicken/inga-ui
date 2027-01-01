@@ -22,18 +22,32 @@ export function rankFiles(files, connections, focusPath = null) {
   function visit(path) {
     if (visited.has(path)) return;
     visited.add(path);
-    outgoing.get(path).forEach(visit);
-    order.push(path);
+    const stack = [{ path, neighbours: outgoing.get(path).values() }];
+    while (stack.length) {
+      const current = stack[stack.length - 1];
+      const next = current.neighbours.next();
+      if (next.done) {
+        order.push(current.path);
+        stack.pop();
+      } else if (!visited.has(next.value)) {
+        visited.add(next.value);
+        stack.push({ path: next.value, neighbours: outgoing.get(next.value).values() });
+      }
+    }
   }
   files.forEach((file) => visit(file.path));
   // Kosaraju's second pass produces components in topological order.
   const component = new Map();
   const components = [];
   function assign(path, id) {
-    if (component.has(path)) return;
-    component.set(path, id);
-    components[id].push(path);
-    incoming.get(path).forEach((parent) => assign(parent, id));
+    const stack = [path];
+    while (stack.length) {
+      const current = stack.pop();
+      if (component.has(current)) continue;
+      component.set(current, id);
+      components[id].push(current);
+      for (const parent of [...incoming.get(current)].reverse()) stack.push(parent);
+    }
   }
   for (const path of order.reverse()) {
     if (component.has(path)) continue;
@@ -55,13 +69,14 @@ export function rankFiles(files, connections, focusPath = null) {
   // Place files near earlier neighbors and use stable path order for ties.
   const positions = new Map();
   for (const column of columns) {
-    const center = (file) => {
+    const centers = new Map(column.map((file) => {
       const parents = [...incoming.get(file.path)].filter((path) => positions.has(path));
-      return parents.length ? parents.reduce((sum, path) => sum + positions.get(path), 0) / parents.length : 0;
-    };
+      return [file.path, parents.length ? parents.reduce((sum, path) => sum + positions.get(path), 0) / parents.length : 0];
+    }));
+    const tests = new Set(column.filter((file) => isTestFile(file.path)).map((file) => file.path));
     column.sort((a, b) => Number(b.path === focusPath) - Number(a.path === focusPath)
-      || Number(isTestFile(a.path)) - Number(isTestFile(b.path))
-      || center(a) - center(b) || outgoing.get(b.path).size - outgoing.get(a.path).size
+      || Number(tests.has(a.path)) - Number(tests.has(b.path))
+      || centers.get(a.path) - centers.get(b.path) || outgoing.get(b.path).size - outgoing.get(a.path).size
       || a.path.localeCompare(b.path));
     column.forEach((file, index) => positions.set(file.path, index));
   }
@@ -96,13 +111,22 @@ export function edgeArrowPath(route, reverse = false) {
 // faces away from an adjacent rank, the outer corridor keeps the route clear
 // of the intervening card.
 export function routeFileEdges(edges, panel) {
+  // Read each DOM rectangle at most once in this routing pass.
+  const rects = new Map();
+  const boundsOf = (element) => {
+    if (!rects.has(element)) rects.set(element, element.getBoundingClientRect());
+    return rects.get(element);
+  };
+  const anchors = new Map();
   const anchor = (endpoint) => {
-    const file = endpoint.closest('.file');
-    const bounds = file.getBoundingClientRect();
-    const row = endpoint === file
-      ? endpoint.querySelector?.('.file-heading')?.getBoundingClientRect() || bounds
-      : endpoint.getBoundingClientRect();
-    return { left: bounds.left, right: bounds.right, top: row.top, height: row.height };
+    if (!anchors.has(endpoint)) {
+      const file = endpoint.closest('.file');
+      const bounds = boundsOf(file);
+      const heading = endpoint === file ? endpoint.querySelector?.('.file-heading') : null;
+      const row = endpoint === file ? (heading ? boundsOf(heading) : bounds) : boundsOf(endpoint);
+      anchors.set(endpoint, { left: bounds.left, right: bounds.right, top: row.top, height: row.height });
+    }
+    return anchors.get(endpoint);
   };
   const preferences = new Map();
   const routes = edges.map((edge) => {
@@ -175,26 +199,37 @@ export function routeFileEdges(edges, panel) {
     }
   }
   for (const sides of ports.values()) {
-    for (const entries of sides.values()) entries.sort((a, b) => a.center - b.center);
+    for (const [side, entries] of sides) {
+      entries.sort((a, b) => a.center - b.center);
+      sides.set(side, new Map(entries.map((entry, index) => [entry.route, (index + 1) / (entries.length + 1)])));
+    }
   }
   const port = (endpoint, side, route) => {
     const rect = anchor(endpoint);
     if (preferences.has(endpoint)) {
-      return symbolPortPosition(endpoint, side, panel);
+      const edgeX = rect[side] - panel.left;
+      return { x: edgeX + (side === 'left' ? 14 : -14), edgeX, y: rect.top - panel.top + rect.height / 2 };
     }
-    const entries = ports.get(endpoint).get(side);
-    const index = entries.findIndex((entry) => entry.route === route);
-    return { x: rect[side] - panel.left, y: rect.top - panel.top + 5
-      + Math.max(0, rect.height - 10) * (index + 1) / (entries.length + 1) };
+    const fraction = ports.get(endpoint).get(side).get(route);
+    return { x: rect[side] - panel.left, y: rect.top - panel.top + 5 + Math.max(0, rect.height - 10) * fraction };
   };
+  const fractions = (group) => new Map([...group].map((bundle, index) => [bundle, (index + 1) / (group.size + 1)]));
+  for (const gutters of lanes.values()) for (const [rank, group] of gutters) gutters.set(rank, fractions(group));
+  for (const [service, group] of corridors) corridors.set(service, fractions(group));
+  const serviceColumns = new Map();
+  const serviceTop = new Map();
   const laneX = (route, service, rank) => {
-    const columns = service.querySelectorAll('.rank-column');
-    const group = [...lanes.get(service).get(rank)];
-    const fraction = (group.indexOf(route.bundle) + 1) / (group.length + 1);
-    if (rank === -1) return columns[0].getBoundingClientRect().left - panel.left - 8 - 20 * fraction;
-    const current = columns[rank].getBoundingClientRect();
-    const next = columns[rank + 1]?.getBoundingClientRect();
+    if (!serviceColumns.has(service)) serviceColumns.set(service, [...service.querySelectorAll('.rank-column')].map(boundsOf));
+    const columns = serviceColumns.get(service);
+    const fraction = lanes.get(service).get(rank).get(route.bundle);
+    if (rank === -1) return columns[0].left - panel.left - 8 - 20 * fraction;
+    const current = columns[rank];
+    const next = columns[rank + 1];
     return current.right - panel.left + 8 + ((next ? next.left - current.right : 58) - 16) * fraction;
+  };
+  const topOf = (service) => {
+    if (!serviceTop.has(service)) serviceTop.set(service, boundsOf(service.querySelector('.rank-columns')).top);
+    return serviceTop.get(service);
   };
   return routes.map((route) => {
     const start = port(route.from, route.sourceSide, route);
@@ -205,9 +240,8 @@ export function routeFileEdges(edges, panel) {
     if (route.sameService && route.sourceGutter === route.targetGutter) {
       path = `M ${start.x} ${start.y} H ${first} V ${end.y} H ${end.x}`;
     } else {
-      const corridor = [...corridors.get(route.source)];
-      const top = Math.min(...[route.source, route.target].map((service) => service.querySelector('.rank-columns').getBoundingClientRect().top)) - panel.top;
-      const y = top - 10 - 42 * (corridor.indexOf(route.bundle) + 1) / (corridor.length + 1);
+      const top = Math.min(topOf(route.source), topOf(route.target)) - panel.top;
+      const y = top - 10 - 42 * corridors.get(route.source).get(route.bundle);
       path = `M ${start.x} ${start.y} H ${first} V ${y} H ${last} V ${end.y} H ${end.x}`;
     }
     return { ...route, path, start, end };

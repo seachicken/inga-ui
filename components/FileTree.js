@@ -4,6 +4,8 @@ import { fileType } from '../core/sort.js';
 import { selectState } from '../core/state.js';
 
 const withTwind = install(config);
+const virtualThreshold = 600;
+const rowHeight = 29;
 
 export default class FileTree extends withTwind(HTMLElement) {
   constructor() {
@@ -60,6 +62,14 @@ export default class FileTree extends withTwind(HTMLElement) {
     this.search = '';
   }
 
+  setData(files, repoUrl, headSha, selectedIndex) {
+    this.files = files;
+    this.repoUrl = repoUrl;
+    this.headSha = headSha;
+    this.selectedIndex = selectedIndex;
+    this.render();
+  }
+
   get src() {
     return this.getAttribute('src');
   }
@@ -90,12 +100,25 @@ export default class FileTree extends withTwind(HTMLElement) {
 
   render() {
     if (!this.files) return;
+    this.stopVirtual();
+    this.virtual = this.files.reduce((sum, item) => sum + 1 + (item.declarations?.length || 0), 0) > virtualThreshold;
+    if (this.virtual) { this.renderVirtual(); return; }
+    this.virtualItems = null;
+    this.virtualBranches = null;
+    this.virtualDeclarations = null;
+    this.virtualRows = null;
+    this.virtualRoots = null;
+    this.virtualSelected = null;
+    this.virtualSaved = null;
+    this.fileList.style.position = '';
+    this.fileList.style.height = '';
     this.fileList.innerHTML = '';
     this.rows = [];
     this.branches.clear();
     this.prevSelectItem = null;
     this.savedExpansion = null;
     const elements = new Map();
+    const fragment = document.createDocumentFragment();
 
     for (let fi = 0; fi < this.files.length; fi += 1) {
       const pos = this.files[fi];
@@ -113,7 +136,7 @@ export default class FileTree extends withTwind(HTMLElement) {
         if (foundElement) {
           foundElement.appendChild(dirItem);
         } else {
-          this.fileList.appendChild(dirItem);
+          fragment.appendChild(dirItem);
         }
         dirItem.treeAncestors = ancestors;
         dirItem.treePath = parent ? `${parent.treePath}/${pos.path}` : pos.path;
@@ -131,7 +154,7 @@ export default class FileTree extends withTwind(HTMLElement) {
         if (foundElement) {
           foundElement.appendChild(fileItem);
         } else {
-          this.fileList.appendChild(fileItem);
+          fragment.appendChild(fileItem);
         }
         fileItem.treeAncestors = ancestors;
         fileItem.treePath = pos.declarations[0]?.path || (parent ? `${parent.treePath}/${pos.path}` : pos.path);
@@ -176,10 +199,12 @@ export default class FileTree extends withTwind(HTMLElement) {
         }
       }
     }
+    this.fileList.appendChild(fragment);
     this.filter(this.search);
   }
 
   filter(text) {
+    if (this.virtual) { this.filterVirtual(text); return; }
     const query = text.trim().toLowerCase();
     if (query && !this.savedExpansion) {
       this.savedExpansion = new Map([...this.branches].map((item) => [item, item.expand]));
@@ -206,6 +231,7 @@ export default class FileTree extends withTwind(HTMLElement) {
   }
 
   captureView() {
+    if (this.virtual) return { expanded: new Map([...this.virtualBranches.values()].map((branch) => [branch.treePath, this.virtualSaved?.get(branch.treePath) ?? branch.expand])), selection: this.virtualSelected?.key };
     const row = this.rows.find(({ item }) => item === this.prevSelectItem && item.active);
     return {
       expanded: new Map([...this.branches].map((item) => [item.treePath, this.savedExpansion?.get(item) ?? item.expand])),
@@ -215,12 +241,25 @@ export default class FileTree extends withTwind(HTMLElement) {
 
   restoreExpansion(view) {
     if (!view) return;
+    if (this.virtual) {
+      for (const branch of this.virtualBranches.values()) if (view.expanded.has(branch.treePath)) {
+        if (this.virtualSaved) this.virtualSaved.set(branch.treePath, view.expanded.get(branch.treePath));
+        else branch.expand = view.expanded.get(branch.treePath);
+      }
+      this.refreshVirtualRows();
+      return;
+    }
     for (const item of this.branches) {
       if (view.expanded.has(item.treePath)) item.expand = view.expanded.get(item.treePath);
     }
   }
 
   restoreSelection(view) {
+    if (this.virtual) {
+      const row = this.virtualDeclarations.find((entry) => entry.key === view?.selection);
+      if (row) { this.virtualSelected = row; this.dispatchVirtual(row, selectState.SELECT); this.scheduleVirtual(); }
+      return;
+    }
     const row = this.rows.find(({ key }) => key === view?.selection);
     if (!row) return;
     row.item.active = true;
@@ -233,6 +272,11 @@ export default class FileTree extends withTwind(HTMLElement) {
   }
 
   clearSelection() {
+    if (this.virtual) {
+      const row = this.virtualSelected;
+      if (row) { this.virtualSelected = null; this.dispatchVirtual(row, selectState.NORMAL); this.scheduleVirtual(); }
+      return;
+    }
     const row = this.rows.find(({ item }) => item === this.prevSelectItem);
     if (!row) return;
     row.item.active = false;
@@ -243,4 +287,165 @@ export default class FileTree extends withTwind(HTMLElement) {
       detail: { state: selectState.NORMAL, fileIndex: row.fileIndex, declarationIndex: row.declarationIndex },
     }));
   }
+
+  // Large reports may contain thousands of sidebar rows. Keep the existing
+  // tree-item appearance, but instantiate only the visible rows plus overscan.
+  renderVirtual() {
+    this.fileList.replaceChildren();
+    this.fileList.style.position = 'relative';
+    this.virtualRoots = [];
+    this.virtualBranches = new Map();
+    this.virtualDeclarations = [];
+    this.virtualItems = new Map();
+    this.virtualSelected = null;
+    this.virtualSaved = null;
+    const parents = new Map();
+    for (let fi = 0; fi < this.files.length; fi += 1) {
+      const position = this.files[fi];
+      const parent = parents.get(position.nest - 1);
+      const dir = position.type === fileType.DIR;
+      const treePath = dir ? (parent ? `${parent.treePath}/${position.path}` : position.path) : position.declarations[0]?.path || (parent ? `${parent.treePath}/${position.path}` : position.path);
+      const branch = { id: `branch:${treePath}`, treePath, parent, nest: position.nest, label: position.path, dir, expand: dir || position.declarations.length <= 8, children: [] };
+      this.virtualBranches.set(treePath, branch);
+      (parent ? parent.children : this.virtualRoots).push(branch);
+      parents.set(position.nest, branch);
+      if (dir) continue;
+      for (let di = 0; di < position.declarations.length; di += 1) {
+        const declaration = position.declarations[di];
+        const key = JSON.stringify([declaration.path, declaration.name, declaration.line, declaration.offset]);
+        const row = { id: `row:${key}`, declaration, key, parent: branch, nest: position.nest + 1, text: `${declaration.path} ${declaration.name}`.toLowerCase(), fileIndex: fi, declarationIndex: di };
+        branch.children.push(row);
+        this.virtualDeclarations.push(row);
+      }
+    }
+    this.virtualAbort = new AbortController();
+    this.parentElement?.addEventListener('scroll', () => this.scheduleVirtual(), { passive: true, signal: this.virtualAbort.signal });
+    this.virtualResize = new ResizeObserver(() => this.scheduleVirtual());
+    if (this.parentElement) this.virtualResize.observe(this.parentElement);
+    this.filterVirtual(this.search);
+  }
+
+  stopVirtual() {
+    this.virtualAbort?.abort();
+    this.virtualResize?.disconnect();
+    cancelAnimationFrame(this.virtualFrame);
+    this.virtualFrame = null;
+  }
+
+  disconnectedCallback() {
+    this.stopVirtual();
+    super.disconnectedCallback?.();
+  }
+
+  filterVirtual(text) {
+    this.search = text;
+    const query = text.trim().toLowerCase();
+    if (query && !this.virtualSaved) this.virtualSaved = new Map([...this.virtualBranches.values()].map((branch) => [branch.treePath, branch.expand]));
+    if (!query && this.virtualSaved) {
+      for (const branch of this.virtualBranches.values()) branch.expand = this.virtualSaved.get(branch.treePath) ?? branch.expand;
+      this.virtualSaved = null;
+    }
+    const visible = new Set();
+    for (const row of this.virtualDeclarations) {
+      row.hidden = Boolean(query && !row.text.includes(query));
+      if (row.hidden) continue;
+      for (let parent = row.parent; parent; parent = parent.parent) {
+        visible.add(parent);
+        if (query) parent.expand = true;
+      }
+    }
+    for (const branch of this.virtualBranches.values()) branch.hidden = !visible.has(branch);
+    this.shadowRoot.querySelector('#empty').hidden = visible.size > 0 || !query;
+    this.refreshVirtualRows();
+  }
+
+  refreshVirtualRows() {
+    this.virtualRows = [];
+    const walk = (row) => {
+      if (row.hidden) return;
+      this.virtualRows.push(row);
+      if (row.expand) row.children.forEach(walk);
+    };
+    this.virtualRoots.forEach(walk);
+    this.fileList.style.height = `${this.virtualRows.length * rowHeight}px`;
+    this.scheduleVirtual();
+  }
+
+  scheduleVirtual() {
+    if (!this.virtual || this.virtualFrame) return;
+    this.virtualFrame = requestAnimationFrame(() => {
+      this.virtualFrame = null;
+      this.drawVirtualWindow();
+    });
+  }
+
+  drawVirtualWindow() {
+    const top = this.parentElement?.scrollTop || 0;
+    const height = this.parentElement?.clientHeight || 600;
+    const start = Math.max(0, Math.floor(top / rowHeight) - 8);
+    const end = Math.min(this.virtualRows.length, Math.ceil((top + height) / rowHeight) + 8);
+    const visible = new Set();
+    for (let index = start; index < end; index += 1) {
+      const row = this.virtualRows[index];
+      visible.add(row.id);
+      let item = this.virtualItems.get(row.id);
+      if (!item) {
+        item = this.createVirtualItem(row);
+        this.virtualItems.set(row.id, item);
+        let next = null;
+        for (let position = index + 1; position < end && !next; position += 1) next = this.virtualItems.get(this.virtualRows[position].id);
+        this.fileList.insertBefore(item, next || null);
+      }
+      item.style.top = `${index * rowHeight}px`;
+      if (row.declaration) {
+        const active = this.virtualSelected?.key === row.key;
+        if (item.active !== active) item.active = active;
+      } else if (item.expand !== row.expand) item.expand = row.expand;
+    }
+    for (const [id, item] of this.virtualItems) {
+      if (visible.has(id)) continue;
+      item.remove(); this.virtualItems.delete(id);
+    }
+  }
+
+  createVirtualItem(row) {
+    const template = row.declaration ? this.declarationItemTemplate : row.dir ? this.dirItemTemplate : this.fileItemTemplate;
+    const item = document.importNode(template.content, true).querySelector('tree-item');
+    Object.assign(item.style, { position: 'absolute', left: '0', right: '0', height: `${rowHeight}px` });
+    item.nest = row.nest;
+    const name = item.querySelector('.name');
+    if (row.declaration) {
+      const declaration = row.declaration;
+      item.activable = true;
+      name.textContent = declaration.name || `Line ${declaration.line}`;
+      name.title = `${declaration.path} · ${declaration.name}`;
+      if (this.repoUrl) item.querySelector('.link').href = `${this.repoUrl}/blob/${this.headSha}/${declaration.path}#L${declaration.line}`;
+      else item.querySelector('.link').remove();
+      item.onStateChanged = (state) => {
+        if (this.virtualSelected && state === selectState.OVER) return;
+        if (state === selectState.SELECT) {
+          const previous = this.virtualItems.get(this.virtualSelected?.id);
+          if (previous && previous !== item) previous.active = false;
+          this.virtualSelected = row;
+        } else if (state === selectState.NORMAL && this.virtualSelected?.key === row.key && !item.active) this.virtualSelected = null;
+        else if (state === selectState.NORMAL && this.virtualSelected) return;
+        this.dispatchVirtual(row, state);
+      };
+    } else {
+      name.textContent = row.label;
+      name.title = row.label;
+      item.expand = row.expand;
+      item.setExpandable();
+      item.onExpandChanged = (expanded) => {
+        row.expand = expanded;
+        this.refreshVirtualRows();
+      };
+    }
+    return item;
+  }
+
+  dispatchVirtual(row, state) {
+    this.dispatchEvent(new CustomEvent('itemselect', { bubbles: true, composed: true, detail: { state, fileIndex: row.fileIndex, declarationIndex: row.declarationIndex } }));
+  }
+
 }

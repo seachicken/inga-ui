@@ -3,9 +3,12 @@ import install from '@twind/with-web-components';
 import config from '../twind.config';
 import graph from '../core/graph.js';
 import { selectState } from '../core/state.js';
-import { edgeArrowPath, isTestFile, rankFiles, routeFileEdges, symbolPortPosition } from '../core/impactLayout.js';
+import { isTestFile, rankFiles, routeFileEdges, symbolPortPosition } from '../core/impactLayout.js';
+import ConnectionRenderer from './ConnectionRenderer.js';
 
 const withTwind = install(config);
+const declarationHeight = 29;
+const declarationPadding = 4;
 const sheet = cssomSheet({ target: new CSSStyleSheet() });
 sheet.target.replaceSync(`
   #panel {
@@ -146,9 +149,10 @@ sheet.target.replaceSync(`
   .overview-edge { pointer-events: stroke; }
   .overview-edge.hover-muted { opacity: 0.08; }
   .overview-edge.hover-active { stroke-width: 2; opacity: 1; }
-  .declarations { list-style: none; border-top: 1px solid var(--inga-divider); margin: 0; padding: 4px 0; }
+  .declarations { position: relative; list-style: none; border-top: 1px solid var(--inga-divider); margin: 0; padding: 4px 0; }
+  .declarations::before { content: ''; display: block; height: var(--inga-list-height, 0px); }
   .service[hidden], .file[hidden], .declarations[hidden] { display: none; }
-  .declaration { position: relative; background-color: var(--inga-surface); color: var(--inga-text); min-height: 29px; padding: 2px 24px; }
+  .declaration { box-sizing: border-box; position: absolute; left: 0; right: 0; height: 29px; background-color: var(--inga-surface); color: var(--inga-text); padding: 2px 24px; }
   .declaration .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0; margin: 0; }
   .symbol-port { fill: var(--inga-surface); stroke: var(--inga-edge); stroke-width: 1.5; }
   .symbol-port.selected { stroke: var(--inga-impact); fill: var(--inga-impact); }
@@ -210,9 +214,9 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.shadowRoot.adoptedStyleSheets = [sheet.target];
     this.shadowRoot.innerHTML = `
       <div id="panel" class="relative" data-mode="files">
-        <svg xmlns="http://www.w3.org/2000/svg" id="edges" class="absolute w-full h-full z-10 pointer-events-none"></svg>
+        <div id="edges" class="absolute z-10 pointer-events-none" aria-hidden="true"></div>
         <div id="nodes" class="absolute w-full h-full"></div>
-        <svg xmlns="http://www.w3.org/2000/svg" id="ports" class="absolute w-full h-full z-40 pointer-events-none" aria-hidden="true"></svg>
+        <div id="ports" class="absolute z-40 pointer-events-none" aria-hidden="true"></div>
         <div id="map-toolbar">
           <div class="map-legend">
             <span><i class="legend-dot" style="background:var(--inga-accent)"></i>Changed file</span>
@@ -291,10 +295,15 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.declarationTemplate = this.shadowRoot.querySelector('#declaration-template');
     this.errors = [];
     this.callerHints = new Map();
-    this.filesChangedKeys = [];
+    this.filesChangedKeys = new Set();
     this.searchingKeys = new Set();
     this.progressKeys = new Set();
     this.declarations = new Map();
+    this.declarationPositions = new Map();
+    this.nearFiles = new Set();
+    this.relatedKeys = new Set();
+    this.files = new Set();
+    this.routes = [];
     this.layoutColumns = [];
     this.focusEdges = true;
     this.expandedFiles = new Set();
@@ -311,6 +320,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     for (const button of modeButtons) {
       button.addEventListener('click', () => {
         this.focusEdges = button.dataset.mode === 'files';
+        this.renderer?.setHover(null);
         this.panel.dataset.mode = button.dataset.mode;
         for (const item of modeButtons) item.setAttribute('aria-pressed', String(item === button));
         for (const file of this.nodes.querySelectorAll('.file')) {
@@ -334,10 +344,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         this.callbackStateChanged(selectState.SELECT);
       } else {
         this.unselectChanged();
-        requestAnimationFrame(() => {
-          this.edges.innerHTML = '';
-          this.renderEdges(this.graphs, this.declarations);
-        });
+        this.scheduleConnections();
         this.callbackStateChanged(selectState.NORMAL);
       }
     };
@@ -353,6 +360,56 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       settingsPopup.style.top = `${e.currentTarget.getBoundingClientRect().bottom + 5}px`;
       settingsPopup.open();
       e.stopPropagation();
+    });
+  }
+
+  connectedCallback() {
+    super.connectedCallback?.();
+    if (!this.renderer) this.renderer = new ConnectionRenderer(this, this.panel, this.edges, this.ports);
+    this.fileObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) this.nearFiles.add(entry.target);
+        else this.nearFiles.delete(entry.target);
+        this.refreshFileRows(entry.target);
+      }
+    }, { root: this, rootMargin: '160px' });
+    this.rowScroll = () => this.scheduleRows();
+    this.addEventListener('scroll', this.rowScroll, { passive: true });
+    if (this.graphs) this.scheduleRender();
+  }
+
+  disconnectedCallback() {
+    this.renderer?.dispose();
+    this.renderer = null;
+    this.fileObserver?.disconnect();
+    this.nearFiles.clear();
+    this.removeEventListener('scroll', this.rowScroll);
+    for (const frame of [this.renderFrame, this.layoutFrame, this.portFrame, this.progressFrame, this.rowFrame]) cancelAnimationFrame(frame);
+    this.renderFrame = this.layoutFrame = this.portFrame = this.progressFrame = this.rowFrame = null;
+    super.disconnectedCallback?.();
+  }
+
+  setData({ graphs, layouts, filesChangedKeys, searchingKeys, errors, callerHints, repoUrl, prNumber, state }) {
+    this.graphs = graphs;
+    this.graphLayouts = layouts;
+    this.filesChangedKeys = new Set(filesChangedKeys);
+    this.searchingKeys = new Set(searchingKeys);
+    this.errors = errors;
+    this.callerHints = new Map(Object.entries(callerHints));
+    this.repoUrl = repoUrl;
+    this.prNumber = prNumber;
+    this.state = state;
+    this.selectEntrypointState = selectState.NORMAL;
+    this.selectEntrypoint = '';
+    this.shadowRoot.querySelector('#sync-button').classList.toggle('hidden', Boolean(repoUrl));
+    this.scheduleRender();
+  }
+
+  scheduleRender() {
+    if (this.renderFrame) return;
+    this.renderFrame = requestAnimationFrame(() => {
+      this.renderFrame = null;
+      this.render();
     });
   }
 
@@ -387,28 +444,29 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   attributeChangedCallback(name, oldValue, newValue) {
     if (name === 'src') {
       this.graphs = JSON.parse(newValue);
-      this.render();
+      this.graphLayouts = null;
+      this.scheduleRender();
     }
     if (name === 'errors') {
       this.errors = JSON.parse(newValue);
-      this.render();
+      this.scheduleRender();
     }
     if (name === 'callerhints') {
       this.callerHints = new Map(Object.entries(JSON.parse(newValue)));
-      this.render();
+      this.scheduleRender();
     }
     if (name === 'fileschangedkeys') {
-      this.filesChangedKeys = JSON.parse(newValue);
-      this.render();
+      this.filesChangedKeys = new Set(JSON.parse(newValue));
+      this.scheduleRender();
     }
     if (name === 'searchingkeys') {
       this.searchingKeys = new Set(JSON.parse(newValue));
-      this.scheduleConnections();
+      this.schedulePorts();
     }
     if (name === 'analysisprogress') {
       const progress = JSON.parse(newValue);
       this.progressKeys = new Set(progress.analyzing ? (progress.positions || []).map(graph.getPosKey) : []);
-      this.scheduleConnections();
+      this.schedulePorts();
     }
     if (name === 'enablesync') {
       this.shadowRoot.querySelector('#sync-button').setAttribute('aria-pressed', String(this.enableSync));
@@ -427,10 +485,11 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         if (this.selectEntrypointState === selectState.SELECT) {
           this.selectEntrypointState = selectState.NORMAL;
           this.selectEntrypoint = '';
-          this.render();
+          this.scheduleRender();
         }
         return;
       }
+      if (previousKey === nextKey || this.renderFrame) return;
       this.unselectChanged();
       this.selectChanged();
       this.relayout(this.selectDeclaration);
@@ -440,11 +499,11 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       if (this.repoUrl) {
         this.shadowRoot.querySelector('#sync-button').classList.add('hidden');
       }
-      this.render();
+      this.scheduleRender();
     }
     if (name === 'prnumber') {
       this.prNumber = newValue;
-      this.render();
+      this.scheduleRender();
     }
     if (name === 'entrypointselect') {
       const obj = JSON.parse(newValue);
@@ -458,9 +517,9 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       if (selected && changedFocus) {
         this.unselectChanged();
         this.selectDeclarations.clear();
-        this.render();
+        this.scheduleRender();
       } else if (!selected && wasSelected) {
-        this.render();
+        this.scheduleRender();
       }
       // Hovering a row only changes that row's highlight. Rebuilding every
       // SVG route during a long sidebar scroll is unnecessarily expensive.
@@ -469,16 +528,24 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   render() {
-    this.nodes.innerHTML = '';
-    this.ports.innerHTML = '';
+    this.nodes.replaceChildren();
     this.declarations.clear();
+    this.declarationPositions.clear();
+    this.fileObserver?.disconnect();
+    this.nearFiles.clear();
+    this.files.clear();
+    this.relatedKeys.clear();
+    this.selectDeclaration = '';
+    this.selectDeclarations = new Set();
+    this.routes = [];
+    this.renderer?.setHover(null);
     this.layoutColumns = [];
     this.renderedServices = new Set();
     if (!this.graphs) return;
     this.focusedPaths = null;
     this.focusPath = null;
     if (this.selectEntrypointState === selectState.SELECT) {
-      this.selectDeclaration = this.filesChangedKeys.includes(this.selectEntrypoint) ? this.selectEntrypoint : '';
+      this.selectDeclaration = this.filesChangedKeys.has(this.selectEntrypoint) ? this.selectEntrypoint : '';
       this.selectDeclarations = this.selectDeclaration
         ? graph.findParentDeclarationKeysByKey(this.selectDeclaration, this.graphs) : new Set();
       if (!this.selectDeclaration) {
@@ -498,7 +565,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     for (let i = 0; i < this.graphs.length; i += 1) {
       this.renderGraph(this.graphs[i], i);
     }
-    const selected = this.declarations.get(this.selectEntrypoint);
+    const selected = this.selectEntrypointState === selectState.SELECT ? this.ensureDeclaration(this.selectEntrypoint) : null;
     if (selected && this.selectEntrypointState === selectState.SELECT) {
       selected.classList.add(this.selectDeclaration ? 'declaration-select-changed' : 'declaration-select-impacted');
       const file = selected.closest('.file');
@@ -514,46 +581,107 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   relayout(targetKey) {
-    const target = this.declarations.get(targetKey);
-    if (target) {
-      const file = target.closest('.file');
-      this.expandedFiles.add(file.dataset.key);
-      this.setFileExpanded(file, true);
+    if (targetKey) {
+      this.ensureDeclaration(targetKey);
+      this.pendingTarget = targetKey;
     }
-    requestAnimationFrame(() => {
+    if (this.layoutFrame) return;
+    cancelAnimationFrame(this.portFrame);
+    this.portFrame = null;
+    this.layoutFrame = requestAnimationFrame(() => {
+      this.layoutFrame = null;
       if (!this.graphs) return;
+      const targetKey = this.pendingTarget;
+      this.pendingTarget = null;
       this.layoutServices();
-      if (target && this.declarations.get(targetKey) === target) {
-        const activeKey = this.selectEntrypointState === selectState.SELECT ? this.selectEntrypoint : this.selectDeclaration;
-        if (targetKey === activeKey) this.scrollToDeclaration(target);
-      }
-      this.edges.innerHTML = '';
-      this.renderEdges(this.graphs, this.declarations);
+      this.scheduleRows();
+      const target = this.declarations.get(targetKey);
+      const activeKey = this.selectEntrypointState === selectState.SELECT ? this.selectEntrypoint : this.selectDeclaration;
+      if (target && targetKey === activeKey) this.scrollToDeclaration(target);
+      this.renderEdges();
     });
   }
 
+  ensureDeclaration(key) {
+    const info = this.declarationPositions.get(key);
+    if (!info) return null;
+    const { file, index } = info;
+    this.expandedFiles.add(file.dataset.key);
+    this.setFileExpanded(file, true);
+    const list = file.declarationList;
+    const top = index * declarationHeight + declarationPadding;
+    if (this.focusEdges && (top < list.scrollTop || top + declarationHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = top - Math.max(0, (list.clientHeight - declarationHeight) / 2);
+    }
+    this.refreshFileRows(file, index);
+    return this.declarations.get(key);
+  }
+
   setFileExpanded(file, expanded) {
-    file.querySelector('.declarations').hidden = !expanded;
+    file.declarationList.hidden = !expanded;
     file.querySelector('.file-heading').setAttribute('aria-expanded', String(expanded));
+    this.refreshFileRows(file);
+  }
+
+  scheduleRows() {
+    if (this.rowFrame) return;
+    this.rowFrame = requestAnimationFrame(() => {
+      this.rowFrame = null;
+      for (const file of this.nearFiles) this.refreshFileRows(file);
+    });
+  }
+
+  refreshFileRows(file, targetIndex = null) {
+    const list = file.declarationList;
+    if (!list || !this.files.has(file)) return;
+    const wanted = new Set();
+    if (!list.hidden && this.nearFiles.has(file)) {
+      const viewport = this.getBoundingClientRect();
+      const bounds = list.getBoundingClientRect();
+      const start = Math.max(0, Math.floor((list.scrollTop + Math.max(0, viewport.top - bounds.top) - declarationPadding) / declarationHeight) - 6);
+      const visibleBottom = Math.min(bounds.bottom, viewport.bottom);
+      const end = Math.min(file.declarationData.length, Math.ceil((list.scrollTop + Math.max(0, visibleBottom - bounds.top) - declarationPadding) / declarationHeight) + 6);
+      for (let index = start; index < end; index += 1) wanted.add(index);
+    }
+    if (!list.hidden && targetIndex !== null) wanted.add(targetIndex);
+    const pending = this.declarationPositions.get(this.pendingTarget);
+    if (!list.hidden && pending?.file === file) wanted.add(pending.index);
+    for (const [index, declaration] of file.mountedRows) {
+      if (wanted.has(index)) continue;
+      declaration.remove();
+      file.mountedRows.delete(index);
+      const { key } = file.declarationData[index];
+      if (this.declarations.get(key) === declaration) this.declarations.delete(key);
+    }
+    if (!wanted.size) return;
+    const fragment = document.createDocumentFragment();
+    for (const index of wanted) {
+      if (file.mountedRows.has(index)) continue;
+      fragment.appendChild(this.mountDeclaration(file, index));
+    }
+    if (fragment.childNodes.length) list.appendChild(fragment);
   }
 
   layoutServices() {
+    // Batch all geometry reads before changing positions to avoid repeated
+    // forced layout when several service cards are present.
+    const measured = this.layoutColumns.map((entries) => entries?.filter((card) => !card.hidden).map((card) => ({ card, width: card.offsetWidth, height: card.offsetHeight })));
     let left = 24;
     let height = 0;
-    for (const entries of this.layoutColumns) {
-      const column = entries?.filter((card) => !card.hidden);
+    for (const column of measured) {
       if (!column?.length) continue;
       let top = 64;
       let width = 0;
-      for (const card of column) {
-        card.style.left = `${left}px`;
-        card.style.top = `${top}px`;
-        top += card.offsetHeight + 24;
-        width = Math.max(width, card.offsetWidth);
+      for (const entry of column) {
+        entry.card.style.left = `${left}px`;
+        entry.card.style.top = `${top}px`;
+        top += entry.height + 24;
+        width = Math.max(width, entry.width);
       }
       left += width + 76;
       height = Math.max(height, top);
     }
+    this.renderer?.resetViewportBounds();
     this.panel.style.width = `${Math.max(this.clientWidth, left)}px`;
     this.panel.style.height = `${Math.max(this.clientHeight, height)}px`;
   }
@@ -596,22 +724,20 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         service.style.left = `${de.clientX - offsetX}px`;
         service.style.top = `${de.clientY - offsetY}px`;
 
-        this.edges.innerHTML = '';
-        this.renderEdges(this.graphs, this.declarations);
+        this.scheduleConnections();
       };
 
       document.addEventListener('mousemove', drag);
       document.addEventListener('mouseup', () => {
         document.removeEventListener('mousemove', drag);
-      });
+      }, { once: true });
     });
 
-    this.nodes.appendChild(service);
-
-    const { impacted, origins } = graph.groupFileDeclarations(g.innerConnections);
+    const precomputed = this.graphLayouts?.get(g.service);
+    const { impacted, origins } = precomputed || graph.groupFileDeclarations(g.innerConnections);
     const changed = new Set(origins.map((file) => file.path));
     const files = [...origins, ...impacted].filter((file) => !this.focusedPaths || this.focusedPaths.has(file.path));
-    const ranks = rankFiles(files, g.innerConnections, this.focusPath);
+    const ranks = !this.focusedPaths && !this.focusPath && precomputed ? precomputed.ranks : rankFiles(files, g.innerConnections, this.focusPath);
     const countChanged = files.filter((file) => changed.has(file.path)).length;
     service.hidden = Boolean(this.focusedPaths && !files.length);
     service.querySelector('.service-summary').textContent = `${files.length} files · ${countChanged} changed`;
@@ -621,6 +747,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       service.querySelector('.rank-columns').appendChild(column);
       for (const file of entries) this.renderFile(file, column, changed.has(file.path), g.service, rank);
     }
+    this.nodes.appendChild(service);
     (g.neighbours || [])
       .forEach((c, ci) => c.neighbours.forEach((s) => this.renderGraph(s, ci, depth + 1)));
   }
@@ -640,109 +767,128 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     file.querySelector('.file-heading').title = pos.path;
     file.querySelector('.name').title = pos.path;
     file.dataset.path = pos.path;
+    file.declarationList = file.querySelector('.declarations');
+    file.declarationData = pos.declarations.map((dec) => ({ dec, key: graph.getPosKey(dec) }));
+    file.mountedRows = new Map();
+    file.declarationList.style.setProperty('--inga-list-height', `${file.declarationData.length * declarationHeight}px`);
+    this.files.add(file);
+    file.declarationData.forEach(({ key }, index) => {
+      if (this.declarationPositions.has(key)) this.declarations.delete(key);
+      this.declarationPositions.set(key, { file, index });
+    });
     parent.appendChild(file);
+    this.fileObserver?.observe(file);
     this.setFileExpanded(file, !this.focusEdges || this.expandedFiles.has(file.dataset.key));
-    file.addEventListener('mouseenter', () => {
-      for (const edge of this.edges.querySelectorAll('.overview-edge')) {
-        const related = edge.dataset.source === file.dataset.key || edge.dataset.target === file.dataset.key;
-        edge.classList.toggle('hover-muted', !related);
-        edge.classList.toggle('hover-active', related);
-      }
-    });
-    file.addEventListener('mouseleave', () => {
-      for (const edge of this.edges.querySelectorAll('.overview-edge')) {
-        edge.classList.remove('hover-muted', 'hover-active');
-      }
-    });
+    file.addEventListener('mouseenter', () => { if (this.focusEdges) this.renderer?.setHover(file.dataset.key); });
+    file.addEventListener('mouseleave', () => this.renderer?.setHover(null));
     file.querySelector('.file-heading').addEventListener('click', () => {
-      const expanded = file.querySelector('.declarations').hidden;
+      const expanded = file.declarationList.hidden;
       if (expanded) this.expandedFiles.add(file.dataset.key);
       else this.expandedFiles.delete(file.dataset.key);
       this.setFileExpanded(file, expanded);
       this.relayout();
     });
-
-    const list = file.querySelector('.declarations');
-    list.addEventListener('scroll', () => {
+    file.declarationList.addEventListener('scroll', () => {
+      this.refreshFileRows(file);
       if (this.focusEdges) this.scheduleConnections();
     }, { passive: true });
-    for (const dec of pos.declarations) {
-      const declarationRoot = document.importNode(this.declarationTemplate.content, true);
-      const declaration = declarationRoot.querySelector('.declaration');
-      declaration.querySelector('.name').textContent = dec.name || `Line ${dec.line}`;
-      declaration.querySelector('.name').title = `${pos.path}:${dec.line} — ${dec.name}`;
-      declaration.dataset.key = graph.getPosKey(dec);
-      declaration.dataset.changed = String(this.filesChangedKeys.includes(graph.getPosKey(dec)));
-      declaration.querySelector('.name').addEventListener('click', () => {
-        if (this.repoUrl) {
-          toSha256(dec.path).then((sha) => {
-            window.open(`${this.repoUrl}/pull/${this.prNumber}/files#diff-${sha}R${dec.line}`, '_blank');
-          });
-        } else {
-          this.callbackDeclarationPressed(dec);
-        }
-      });
-      list.appendChild(declaration);
+  }
 
-      this.declarations.set(graph.getPosKey(dec), declaration);
-    }
+  mountDeclaration(file, index) {
+    const { dec, key } = file.declarationData[index];
+    const declarationRoot = document.importNode(this.declarationTemplate.content, true);
+    const declaration = declarationRoot.querySelector('.declaration');
+    declaration.style.top = `${declarationPadding + index * declarationHeight}px`;
+    declaration.querySelector('.name').textContent = dec.name || `Line ${dec.line}`;
+    declaration.querySelector('.name').title = `${dec.path}:${dec.line} — ${dec.name}`;
+    declaration.dataset.key = key;
+    declaration.dataset.changed = String(this.filesChangedKeys.has(key));
+    if (this.relatedKeys.has(key)) declaration.dataset.related = 'true';
+    if (key === this.selectDeclaration) declaration.classList.add('declaration-select-changed');
+    else if (key === this.selectEntrypoint && this.selectEntrypointState === selectState.SELECT) declaration.classList.add('declaration-select-impacted');
+    declaration.querySelector('.name').addEventListener('click', () => {
+      if (this.repoUrl) {
+        toSha256(dec.path).then((sha) => {
+          window.open(`${this.repoUrl}/pull/${this.prNumber}/files#diff-${sha}R${dec.line}`, '_blank');
+        });
+      } else this.callbackDeclarationPressed(dec);
+    });
+    file.mountedRows.set(index, declaration);
+    if (this.declarationPositions.get(key)?.file === file) this.declarations.set(key, declaration);
+    return declaration;
   }
 
   scheduleConnections() {
-    if (this.portFrame) return;
+    if (this.layoutFrame || this.portFrame) return;
     this.portFrame = requestAnimationFrame(() => {
       this.portFrame = null;
-      this.edges.innerHTML = '';
-      this.renderEdges(this.graphs, this.declarations);
+      this.renderEdges();
     });
   }
 
-  edgeEndpoint(declaration) {
-    const list = declaration.closest('.declarations');
-    const file = declaration.closest('.file');
-    if (list.hidden) return file;
-    if (!this.focusEdges) return declaration;
-    const row = declaration.getBoundingClientRect();
-    const visible = list.getBoundingClientRect();
-    // A collapsed or clipped row is represented by its file header until it
-    // is visible. This keeps ports attached when a long file is scrolled.
-    return row.top >= visible.top - 1 && row.bottom <= visible.bottom + 1 ? declaration : file;
+  schedulePorts() {
+    if (this.progressFrame || this.layoutFrame || this.portFrame) return;
+    this.progressFrame = requestAnimationFrame(() => {
+      this.progressFrame = null;
+      this.renderPorts(this.routes);
+    });
   }
 
-  renderEdges(graphs, declarations) {
-    this.ports.innerHTML = '';
-    if (!graphs) return;
-    const pairs = new Map();
-    for (const declaration of declarations.values()) declaration.removeAttribute('data-related');
-    this.collectEdges(graphs, (entrypoint, origin, selected) => {
-      if (graph.getPosKey(entrypoint) === graph.getPosKey(origin)) return;
-      if (this.focusEdges && this.focusedPaths && !selected) return;
-      // The layout and arrows follow the same reference direction.
-      const first = declarations.get(graph.getPosKey(entrypoint));
-      const second = declarations.get(graph.getPosKey(origin));
-      if (!first || !second) return;
-      if (selected) {
-        first.dataset.related = 'true';
-        second.dataset.related = 'true';
+  edgeEndpoint(key, endpointCache, listBounds) {
+    if (endpointCache.has(key)) return endpointCache.get(key);
+    const info = this.declarationPositions.get(key);
+    if (!info) return null;
+    const { file, index } = info;
+    const list = file.declarationList;
+    let endpoint = file;
+    if (!list.hidden) {
+      if (!listBounds.has(file)) listBounds.set(file, { bounds: list.getBoundingClientRect(), scrollTop: list.scrollTop, clientTop: list.clientTop });
+      const { bounds, scrollTop, clientTop } = listBounds.get(file);
+      const top = bounds.top + clientTop + declarationPadding + index * declarationHeight - scrollTop;
+      if (!this.focusEdges || (top >= bounds.top - 1 && top + declarationHeight <= bounds.bottom + 1)) {
+        // Virtual rows have exactly the same geometry as mounted rows. Edges
+        // crossing the viewport therefore keep their real symbol endpoints.
+        const rect = { top, height: declarationHeight, left: bounds.left, right: bounds.right };
+        endpoint = { dataset: { key }, closest: (selector) => selector === '.file' ? file : list, getBoundingClientRect: () => rect };
       }
-      const from = this.edgeEndpoint(first);
-      const to = this.edgeEndpoint(second);
+    }
+    endpointCache.set(key, endpoint);
+    return endpoint;
+  }
+
+  renderEdges() {
+    if (!this.graphs || !this.renderer) return;
+    const pairs = new Map();
+    const related = new Set();
+    const endpointCache = new Map();
+    const listBounds = new Map();
+    this.collectEdges(this.graphs, (entrypoint, origin, selected) => {
+      const firstKey = graph.getPosKey(entrypoint), secondKey = graph.getPosKey(origin);
+      if (firstKey === secondKey || (this.focusEdges && this.focusedPaths && !selected)) return;
+      const from = this.edgeEndpoint(firstKey, endpointCache, listBounds);
+      const to = this.edgeEndpoint(secondKey, endpointCache, listBounds);
+      if (!from || !to) return;
+      if (selected) { related.add(firstKey); related.add(secondKey); }
       if (from === to) return;
       const key = JSON.stringify([from.dataset.key, to.dataset.key]);
       const pair = pairs.get(key);
       if (pair) { pair.count += 1; pair.selected ||= selected; }
       else pairs.set(key, { from, to, selected, count: 1, entrypoint, origin });
     });
-    const edges = [...pairs.values()];
-    const routes = routeFileEdges(edges, this.panel.getBoundingClientRect());
-    for (const route of routes) {
-      if (this.focusEdges) this.renderFileConnection(route);
-      else this.renderEdge(route);
+    for (const key of this.relatedKeys) if (!related.has(key)) this.declarations.get(key)?.removeAttribute('data-related');
+    for (const key of related) {
+      const declaration = this.declarations.get(key);
+      if (declaration && !this.relatedKeys.has(key)) declaration.dataset.related = 'true';
     }
-    this.renderPorts(routes);
+    this.relatedKeys = related;
+    const routes = routeFileEdges([...pairs.values()], this.panel.getBoundingClientRect());
+    this.routes = routes;
+    this.renderer.setRoutes(routes, { files: this.focusEdges, changedSelection: Boolean(this.selectDeclaration), focused: this.selectEntrypointState === selectState.SELECT });
+    this.renderPorts(routes, endpointCache, listBounds);
   }
 
-  renderPorts(routes) {
+  renderPorts(routes, endpointCache = new Map(), listBounds = new Map()) {
+    if (!this.renderer) return;
     const ports = new Map();
     const panel = this.panel.getBoundingClientRect();
     for (const route of routes) {
@@ -753,40 +899,13 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         else ports.set(endpoint, { position, selected: route.selected });
       }
     }
-    const searching = new Set([...this.searchingKeys, ...this.progressKeys]);
-    for (const key of searching) {
-      const declaration = this.declarations.get(key);
-      if (!declaration) continue;
-      const endpoint = this.edgeEndpoint(declaration);
-      if (ports.has(endpoint)) {
-        ports.get(endpoint).searching = true;
-      } else {
-        const side = 'right';
-        ports.set(endpoint, { position: symbolPortPosition(endpoint, side, panel), searching: true });
-      }
+    for (const key of new Set([...this.searchingKeys, ...this.progressKeys])) {
+      const endpoint = this.edgeEndpoint(key, endpointCache, listBounds);
+      if (!endpoint) continue;
+      if (ports.has(endpoint)) ports.get(endpoint).searching = true;
+      else ports.set(endpoint, { position: symbolPortPosition(endpoint, 'right', panel), searching: true });
     }
-    for (const [endpoint, { position, selected, searching: loading }] of ports) {
-      const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      circle.classList.add('symbol-port');
-      circle.dataset.symbol = endpoint.dataset.key;
-      circle.setAttribute('cx', position.x);
-      circle.setAttribute('cy', position.y);
-      circle.setAttribute('r', selected ? '3.8' : '3.2');
-      if (selected) {
-        const type = this.selectDeclaration ? 'changed-selection' : 'selected';
-        circle.classList.add(type);
-      }
-      this.ports.appendChild(circle);
-      if (loading) {
-        const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        ring.classList.add('symbol-loading');
-        ring.dataset.symbol = endpoint.dataset.key;
-        ring.setAttribute('cx', position.x);
-        ring.setAttribute('cy', position.y);
-        ring.setAttribute('r', '7');
-        this.ports.appendChild(ring);
-      }
-    }
+    this.renderer.setPorts([...ports.values()]);
   }
 
   collectEdges(graphs, visit, parentKeys = new Set()) {
@@ -818,70 +937,13 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     }
   }
 
-  renderFileConnection(route) {
-    const { path, selected, count, from, to } = route;
-    const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    edge.setAttribute('d', path);
-    edge.classList.add('edge-line');
-    if (selected) edge.classList.add(this.selectDeclaration ? 'edge-select-changed' : 'edge-select-impacted');
-    edge.setAttribute('stroke', selected
-      ? (this.selectDeclaration ? 'var(--inga-accent)' : 'var(--inga-impact)')
-      : 'var(--inga-edge)');
-    edge.setAttribute('stroke-width', selected ? '2.5' : '1.25');
-    edge.setAttribute('stroke-linejoin', 'round');
-    edge.setAttribute('fill', 'none');
-    edge.setAttribute('opacity', selected ? '1' : this.selectDeclaration ? '0.42' : '0.62');
-    const group = this.appendEdge(edge, route);
-    group.classList.add('overview-edge');
-    group.dataset.source = from.closest('.file').dataset.key;
-    group.dataset.target = to.closest('.file').dataset.key;
-    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-    title.textContent = `${count} declaration connection${count === 1 ? '' : 's'}`;
-    group.appendChild(title);
-  }
-
-  appendEdge(edge, route) {
-    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    for (const attribute of ['stroke', 'stroke-width', 'opacity', 'fill']) {
-      if (!edge.hasAttribute(attribute)) continue;
-      group.setAttribute(attribute, edge.getAttribute(attribute));
-      edge.removeAttribute(attribute);
-    }
-    group.appendChild(edge);
-    const reverse = edge.classList.contains('edge-select-changed');
-    const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    arrow.setAttribute('d', edgeArrowPath(route, reverse));
-    arrow.setAttribute('stroke-linecap', 'round');
-    arrow.setAttribute('stroke-linejoin', 'round');
-    arrow.classList.add('edge-arrow');
-    group.appendChild(arrow);
-    this.edges.appendChild(group);
-    return group;
-  }
-
-  renderEdge(route) {
-    const { selected, path } = route;
-    const edge = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    edge.setAttribute('d', path);
-    if (selected) {
-      edge.classList.add(this.selectDeclaration ? 'edge-select-changed' : 'edge-select-impacted');
-      edge.setAttribute('stroke', this.selectDeclaration ? 'var(--inga-accent)' : 'var(--inga-impact)');
-    } else {
-      edge.setAttribute('stroke', 'var(--inga-edge)');
-      edge.setAttribute('opacity', this.selectEntrypointState === selectState.SELECT || this.selectDeclaration ? '0.42' : '0.7');
-    }
-    edge.setAttribute('fill', 'none');
-    edge.setAttribute('stroke-width', selected ? '3' : '2');
-    this.appendEdge(edge, route);
-  }
-
   selectChanged() {
     if (!this.state?.didChange || !this.graphs) {
       return;
     }
 
     const key = graph.getPosKey(this.state.didChange);
-    const declaration = this.declarations.get(key);
+    const declaration = this.ensureDeclaration(key);
     if (!declaration) return;
     this.selectDeclaration = key;
     this.selectDeclarations = graph.findParentDeclarationKeys(this.state.didChange, this.graphs);
@@ -890,13 +952,12 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
   }
 
   unselectChanged() {
+    this.declarations.get(this.selectDeclaration)?.classList.remove('declaration-select-changed');
     this.selectDeclaration = '';
     this.selectDeclarations.clear();
-
-    for (const dec of this.declarations.values()) {
-      dec.classList.remove('declaration-select-changed');
-      dec.removeAttribute('data-related');
-      const file = dec.closest('.file');
+    for (const key of this.relatedKeys) this.declarations.get(key)?.removeAttribute('data-related');
+    this.relatedKeys.clear();
+    for (const file of this.files) {
       file.classList.remove('ring-2');
       delete file.dataset.focused;
     }

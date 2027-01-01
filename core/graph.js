@@ -40,7 +40,14 @@ function create(reportedPossParam) {
     }
   }
 
-  for (const service of Array.from(services.values())) {
+  const servicesByEntrypoint = new Map();
+  for (const service of services.values()) {
+    for (const key of new Set(service.poss.map((pos) => getPosKey(pos.entrypoint)))) {
+      if (!servicesByEntrypoint.has(key)) servicesByEntrypoint.set(key, []);
+      servicesByEntrypoint.get(key).push(service);
+    }
+  }
+  for (const service of services.values()) {
     const entrypointConns = [...new Set(service.poss
       .flatMap((pos) => entrypointConnections.get(getPosKey(pos.origin)) || []))];
     for (const entrypointConn of entrypointConns) {
@@ -50,13 +57,11 @@ function create(reportedPossParam) {
         service.neighbours = [entrypointConn];
       }
 
-      const neighbourServices = Array.from(services.values())
-        .filter((s) => s.poss
-          .find((pos) => getPosKey(pos.entrypoint) === getPosKey(entrypointConn.origin)));
+      const neighbourServices = servicesByEntrypoint.get(getPosKey(entrypointConn.origin)) || [];
       if (entrypointConn.neighbours) {
         entrypointConn.neighbours.push(...neighbourServices);
       } else {
-        entrypointConn.neighbours = neighbourServices;
+        entrypointConn.neighbours = [...neighbourServices];
       }
     }
   }
@@ -69,8 +74,8 @@ function findLeafPoss(graphs) {
   const q = [];
   q.push(...graphs);
 
-  while (q.length > 0) {
-    const graph = q.shift();
+  for (let index = 0; index < q.length; index += 1) {
+    const graph = q[index];
     if (graph.type === 'entrypoint' && !graph.neighbours) {
       results.push(...graph.innerConnections.flatMap((c) => c.origins));
     }
@@ -84,31 +89,39 @@ function findParentDeclarationKeys(targetPos, graphs) {
   return findParentDeclarationKeysByKey(getPosKey(targetPos), graphs);
 }
 
+// A report is immutable once constructed. Build its reverse adjacency once
+// and traverse only the reachable callers when the editor cursor changes.
+const parentIndexes = new WeakMap();
+
 function findParentDeclarationKeysByKey(key, graphs) {
-  const results = new Set([key]);
-  findParentDeclarationKeysRecursive(key, graphs).forEach((d) => results.add(d));
-  return results;
-}
-
-function findParentDeclarationKeysRecursive(key, graphs, visited = new Set()) {
-  if (visited.has(key)) return [];
-  visited.add(key);
-  const results = [];
-  const q = [];
-  q.push(...graphs);
-
-  while (q.length > 0) {
-    const graph = q.shift();
-    for (const conn of graph.innerConnections) {
-      if ((graph.type === 'entrypoint' && conn.origins.some((o) => getPosKey(o) === key))
-        || (graph.type === 'connection' && getPosKey(conn.origin) === key)) {
-        results.push(getPosKey(conn.entrypoint));
-        results.push(...findParentDeclarationKeysRecursive(getPosKey(conn.entrypoint), graphs, visited));
+  if (!parentIndexes.has(graphs)) {
+    const index = new Map();
+    const queue = [...graphs];
+    for (let i = 0; i < queue.length; i += 1) {
+      const node = queue[i];
+      for (const connection of node.innerConnections) {
+        const parent = getPosKey(connection.entrypoint);
+        const origins = node.type === 'entrypoint' ? connection.origins : node.type === 'connection' ? [connection.origin] : [];
+        for (const origin of origins) {
+          const originKey = getPosKey(origin);
+          if (!index.has(originKey)) index.set(originKey, new Set());
+          index.get(originKey).add(parent);
+        }
       }
+      queue.push(...node.neighbours || []);
     }
-    q.push(...graph.neighbours || []);
+    parentIndexes.set(graphs, index);
   }
-
+  const index = parentIndexes.get(graphs);
+  const results = new Set([key]);
+  const stack = [key];
+  while (stack.length) {
+    for (const parent of index.get(stack.pop()) || []) {
+      if (results.has(parent)) continue;
+      results.add(parent);
+      stack.push(parent);
+    }
+  }
   return results;
 }
 
