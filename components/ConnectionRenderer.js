@@ -75,7 +75,7 @@ export default class ConnectionRenderer {
     this.options = options;
     this.readPalette();
     this.routes = routes.map((route) => {
-      const arrow = edgeArrowPath(route, route.selected && options.changedSelection);
+      const arrow = edgeArrowPath(route);
       const points = pathPoints(route.path);
       const arrowPoints = pathPoints(arrow);
       return { points, arrowPoints, bounds: pathBounds([...points, ...arrowPoints]), path: new Path2D(route.path), arrow: new Path2D(arrow), selected: route.selected, count: route.count, source: route.sourceFile.dataset.key, target: route.targetFile.dataset.key };
@@ -154,7 +154,7 @@ export default class ConnectionRenderer {
     const color = route.selected ? this.palette[changedSelection ? 'accent' : 'impact'] : this.palette.edge;
     const width = related ? 2 : route.selected ? (files ? 2.5 : 3) : files ? 1.25 : 2;
     const opacity = hover ? (related ? 1 : 0.08) : route.selected ? 1 : files ? (changedSelection ? 0.42 : 0.62) : (focused || changedSelection ? 0.42 : 0.7);
-    return { color, width, opacity, dashed: Boolean(related || route.selected), reverse: route.selected && changedSelection };
+    return { color, width, opacity, dashed: Boolean(related || route.selected) };
   }
 
   draw(time) {
@@ -217,7 +217,7 @@ export default class ConnectionRenderer {
       ctx.strokeStyle = style.color;
       ctx.lineWidth = style.width;
       ctx.setLineDash(style.dashed ? [6, 5] : []);
-      ctx.lineDashOffset = style.dashed && this.motion ? (style.reverse ? 1 : -1) * (time * 11 / 850 % 11) : 0;
+      ctx.lineDashOffset = style.dashed && this.motion ? -(time * 11 / 850 % 11) : 0;
       ctx.stroke(route.path);
       ctx.setLineDash([]);
       ctx.stroke(route.arrow);

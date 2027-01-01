@@ -139,7 +139,7 @@ test('aligns symbol ports at fixed insets regardless of text width', () => {
   assert.deepEqual(symbolPortPosition(wideSymbol, 'right', { left: 0, top: 0 }), { x: 286, edgeX: 300, y: 214 });
 });
 
-test('keeps terminal arrows aligned with reference and reverse impact flows', () => {
+test('keeps terminal arrows pointed at the reference target when selected', () => {
   const route = {
     start: { x: 86, edgeX: 100, y: 25 },
     end: { x: 194, edgeX: 180, y: 35 },
@@ -147,7 +147,10 @@ test('keeps terminal arrows aligned with reference and reverse impact flows', ()
     targetSide: 'left',
   };
   assert.equal(edgeArrowPath(route), 'M 172.5 32 L 178.5 35 L 172.5 38');
-  assert.equal(edgeArrowPath(route, true), 'M 107.5 22 L 101.5 25 L 107.5 28');
+  assert.equal(edgeArrowPath({ ...route, selected: true }), 'M 172.5 32 L 178.5 35 L 172.5 38');
+  const leftward = { start: route.end, end: route.start, sourceSide: 'left', targetSide: 'right' };
+  assert.equal(edgeArrowPath(leftward), 'M 107.5 22 L 101.5 25 L 107.5 28');
+  assert.equal(edgeArrowPath({ ...leftward, selected: true }), 'M 107.5 22 L 101.5 25 L 107.5 28');
 });
 
 test('reads each geometry rectangle once even for thousands of routes', () => {

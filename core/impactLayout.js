@@ -96,10 +96,9 @@ export function symbolPortPosition(endpoint, side, panel) {
 }
 
 // Keep the arrow outside the card boundary and point into the destination.
-// Impact animation traverses a reference route in reverse.
-export function edgeArrowPath(route, reverse = false) {
-  const port = reverse ? route.start : route.end;
-  const side = reverse ? route.sourceSide : route.targetSide;
+export function edgeArrowPath(route) {
+  const port = route.end;
+  const side = route.targetSide;
   const direction = side === 'left' ? 1 : -1;
   const tip = (port.edgeX ?? port.x) - 1.5 * direction;
   const tail = tip - 6 * direction;

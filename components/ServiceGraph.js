@@ -56,18 +56,37 @@ sheet.target.replaceSync(`
     outline: 2px solid var(--inga-accent);
     outline-offset: 2px;
   }
-  .map-mode { display: inline-flex; gap: 2px; padding: 2px; background: var(--inga-canvas); border: 1px solid var(--inga-border); border-radius: 6px; }
-  #map-toolbar .map-mode button { border: 0; padding: 4px 9px; color: var(--inga-muted); background: transparent; font-size: 11px; }
-  #map-toolbar .map-mode button:hover { color: var(--inga-text); background: var(--inga-hover); }
-  #map-toolbar .map-mode button[aria-pressed="true"] { background: var(--inga-surface); color: var(--inga-text); box-shadow: 0 1px 4px var(--inga-shadow); font-weight: 600; }
+  .map-mode, .map-scope { display: inline-flex; gap: 2px; padding: 2px; background: var(--inga-canvas); border: 1px solid var(--inga-border); border-radius: 6px; }
+  #map-toolbar :is(.map-mode, .map-scope) button { border: 0; padding: 4px 9px; color: var(--inga-muted); background: transparent; font-size: 11px; }
+  #map-toolbar :is(.map-mode, .map-scope) button:hover { color: var(--inga-text); background: var(--inga-hover); }
+  #map-toolbar :is(.map-mode, .map-scope) button[aria-pressed="true"],
+  #map-toolbar #sync-button[aria-pressed="true"] {
+    background: var(--inga-surface);
+    color: var(--inga-text);
+    box-shadow: 0 1px 4px var(--inga-shadow);
+    font-weight: 600;
+  }
+  #impact-scope[hidden] { display: none; }
+  #map-toolbar .map-scope button:disabled { opacity: 0.6; cursor: default; }
   #panel[data-mode="services"] .rank-columns { display: none; }
   #panel[data-mode="services"] .service-header { border-bottom: 0; }
   #panel[data-mode="services"] .service:has(.file[data-focused="true"], .file.ring-2) { border-color: var(--inga-impact); }
   #panel[data-mode="files"] .declarations { max-height: 250px; overflow-y: auto; scrollbar-width: thin; }
-  #map-toolbar #reset-layout {
-    padding: 3px 6px;
-    border: 0;
+  .map-actions { display: inline-flex; align-items: center; gap: 4px; }
+  #map-toolbar .map-actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 4px 7px;
+    white-space: nowrap;
   }
+  #map-toolbar .map-actions button[hidden],
+  #map-toolbar .map-actions button.hidden { display: none; }
+  #map-toolbar .map-actions .map-icon { padding: 5px; }
+  #map-toolbar .map-icon svg { display: block; fill: currentColor; }
+  #map-toolbar #reset-layout { border: 0; }
+  #map-toolbar #refresh-button { color: var(--inga-accent); font-weight: 600; }
   .legend-dot {
     width: 8px;
     height: 8px;
@@ -199,14 +218,8 @@ sheet.target.replaceSync(`
     stroke-linecap: round;
     animation: edge-reference-flow 0.85s linear infinite;
   }
-  .edge-select-changed {
-    animation-name: edge-impact-flow;
-  }
   @keyframes edge-reference-flow {
     to { stroke-dashoffset: -11; }
-  }
-  @keyframes edge-impact-flow {
-    to { stroke-dashoffset: 11; }
   }
   @media (prefers-reduced-motion: reduce) {
     .edge-select-impacted, .edge-select-changed, .overview-edge.hover-active .edge-line:not(.edge-select-impacted):not(.edge-select-changed), .symbol-loading {
@@ -221,11 +234,13 @@ sheet.target.replaceSync(`
     fill: var(--inga-muted);
   }
 
-  #map-toolbar #sync-button[aria-pressed="true"] {
-    background: var(--inga-surface);
+  #map-toolbar #sync-button[aria-pressed="false"] {
+    color: var(--inga-muted);
+    background: var(--inga-canvas);
   }
-  #map-toolbar #sync-button[aria-pressed="true"] div {
-    fill: var(--inga-text);
+  #map-toolbar #sync-button[aria-pressed="false"]:hover {
+    color: var(--inga-text);
+    background: var(--inga-hover);
   }
 
 `);
@@ -250,18 +265,26 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
               <button type="button" data-mode="files" aria-pressed="true" title="Show file connections">File</button>
               <button type="button" data-mode="symbols" aria-pressed="false" title="Show symbol connections">Symbol</button>
             </div>
-            <button id="reset-layout" title="Reset graph layout" class="font-medium text-gray-700 hover:text-blue-600">Reset view</button>
+            <div class="map-scope" id="impact-scope" role="group" aria-label="Impact scope" hidden>
+              <button type="button" data-scope="all" aria-pressed="true" disabled>All</button>
+              <button type="button" data-scope="production" aria-pressed="false" disabled>Production</button>
+              <button type="button" data-scope="test" aria-pressed="false" disabled>Tests</button>
+            </div>
+            <div class="map-actions">
+              <button id="reset-layout" title="Reset graph layout" class="font-medium text-gray-700 hover:text-blue-600">Reset view</button>
+              <button id="refresh-button" type="button" title="Load updated analysis results" hidden>Refresh</button>
+              <button id="sync-button" class="map-icon" title="Auto sync" aria-label="Auto sync" aria-pressed="false">
+                <div aria-hidden="true">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"></path></svg>
+                </div>
+              </button>
+              <button id="settings-button" class="map-icon" title="Settings" aria-label="Settings">
+                <div aria-hidden="true">
+                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M8 0a8.2 8.2 0 0 1 .701.031C9.444.095 9.99.645 10.16 1.29l.288 1.107c.018.066.079.158.212.224.231.114.454.243.668.386.123.082.233.09.299.071l1.103-.303c.644-.176 1.392.021 1.82.63.27.385.506.792.704 1.218.315.675.111 1.422-.364 1.891l-.814.806c-.049.048-.098.147-.088.294.016.257.016.515 0 .772-.01.147.038.246.088.294l.814.806c.475.469.679 1.216.364 1.891a7.977 7.977 0 0 1-.704 1.217c-.428.61-1.176.807-1.82.63l-1.102-.302c-.067-.019-.177-.011-.3.071a5.909 5.909 0 0 1-.668.386c-.133.066-.194.158-.211.224l-.29 1.106c-.168.646-.715 1.196-1.458 1.26a8.006 8.006 0 0 1-1.402 0c-.743-.064-1.289-.614-1.458-1.26l-.289-1.106c-.018-.066-.079-.158-.212-.224a5.738 5.738 0 0 1-.668-.386c-.123-.082-.233-.09-.299-.071l-1.103.303c-.644.176-1.392-.021-1.82-.63a8.12 8.12 0 0 1-.704-1.218c-.315-.675-.111-1.422.363-1.891l.815-.806c.05-.048.098-.147.088-.294a6.214 6.214 0 0 1 0-.772c.01-.147-.038-.246-.088-.294l-.815-.806C.635 6.045.431 5.298.746 4.623a7.92 7.92 0 0 1 .704-1.217c.428-.61 1.176-.807 1.82-.63l1.102.302c.067.019.177.011.3-.071.214-.143.437-.272.668-.386.133-.066.194-.158.211-.224l.29-1.106C6.009.645 6.556.095 7.299.03 7.53.01 7.764 0 8 0Zm-.571 1.525c-.036.003-.108.036-.137.146l-.289 1.105c-.147.561-.549.967-.998 1.189-.173.086-.34.183-.5.29-.417.278-.97.423-1.529.27l-1.103-.303c-.109-.03-.175.016-.195.045-.22.312-.412.644-.573.99-.014.031-.021.11.059.19l.815.806c.411.406.562.957.53 1.456a4.709 4.709 0 0 0 0 .582c.032.499-.119 1.05-.53 1.456l-.815.806c-.081.08-.073.159-.059.19.162.346.353.677.573.989.02.03.085.076.195.046l1.102-.303c.56-.153 1.113-.008 1.53.27.161.107.328.204.501.29.447.222.85.629.997 1.189l.289 1.105c.029.109.101.143.137.146a6.6 6.6 0 0 0 1.142 0c.036-.003.108-.036.137-.146l.289-1.105c.147-.561.549-.967.998-1.189.173-.086.34-.183.5-.29.417-.278.97-.423 1.529-.27l1.103.303c.109.029.175-.016.195-.045.22-.313.411-.644.573-.99.014-.031.021-.11-.059-.19l-.815-.806c-.411-.406-.562-.957-.53-1.456a4.709 4.709 0 0 0 0-.582c-.032-.499.119-1.05.53-1.456l.815-.806c.081-.08.073-.159.059-.19a6.464 6.464 0 0 0-.573-.989c-.02-.03-.085-.076-.195-.046l-1.102.303c-.56.153-1.113.008-1.53-.27a4.44 4.44 0 0 0-.501-.29c-.447-.222-.85-.629-.997-1.189l-.289-1.105c-.029-.11-.101-.143-.137-.146a6.6 6.6 0 0 0-1.142 0ZM11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9.5 8a1.5 1.5 0 1 0-3.001.001A1.5 1.5 0 0 0 9.5 8Z"></path></svg>
+                </div>
+              </button>
+            </div>
           </div>
-          <button id="sync-button" class="rounded-md border-1" title="Auto sync" aria-label="Auto sync" aria-pressed="false">
-            <div class="fill-gray-500 m-2">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"></path></svg>
-            </div>
-          </button>
-          <button id="settings-button" class="hover:bg-gray-200 rounded-md border-1" title="Settings" aria-label="Settings">
-            <div class="fill-gray-500 m-2">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M8 0a8.2 8.2 0 0 1 .701.031C9.444.095 9.99.645 10.16 1.29l.288 1.107c.018.066.079.158.212.224.231.114.454.243.668.386.123.082.233.09.299.071l1.103-.303c.644-.176 1.392.021 1.82.63.27.385.506.792.704 1.218.315.675.111 1.422-.364 1.891l-.814.806c-.049.048-.098.147-.088.294.016.257.016.515 0 .772-.01.147.038.246.088.294l.814.806c.475.469.679 1.216.364 1.891a7.977 7.977 0 0 1-.704 1.217c-.428.61-1.176.807-1.82.63l-1.102-.302c-.067-.019-.177-.011-.3.071a5.909 5.909 0 0 1-.668.386c-.133.066-.194.158-.211.224l-.29 1.106c-.168.646-.715 1.196-1.458 1.26a8.006 8.006 0 0 1-1.402 0c-.743-.064-1.289-.614-1.458-1.26l-.289-1.106c-.018-.066-.079-.158-.212-.224a5.738 5.738 0 0 1-.668-.386c-.123-.082-.233-.09-.299-.071l-1.103.303c-.644.176-1.392-.021-1.82-.63a8.12 8.12 0 0 1-.704-1.218c-.315-.675-.111-1.422.363-1.891l.815-.806c.05-.048.098-.147.088-.294a6.214 6.214 0 0 1 0-.772c.01-.147-.038-.246-.088-.294l-.815-.806C.635 6.045.431 5.298.746 4.623a7.92 7.92 0 0 1 .704-1.217c.428-.61 1.176-.807 1.82-.63l1.102.302c.067.019.177.011.3-.071.214-.143.437-.272.668-.386.133-.066.194-.158.211-.224l.29-1.106C6.009.645 6.556.095 7.299.03 7.53.01 7.764 0 8 0Zm-.571 1.525c-.036.003-.108.036-.137.146l-.289 1.105c-.147.561-.549.967-.998 1.189-.173.086-.34.183-.5.29-.417.278-.97.423-1.529.27l-1.103-.303c-.109-.03-.175.016-.195.045-.22.312-.412.644-.573.99-.014.031-.021.11.059.19l.815.806c.411.406.562.957.53 1.456a4.709 4.709 0 0 0 0 .582c.032.499-.119 1.05-.53 1.456l-.815.806c-.081.08-.073.159-.059.19.162.346.353.677.573.989.02.03.085.076.195.046l1.102-.303c.56-.153 1.113-.008 1.53.27.161.107.328.204.501.29.447.222.85.629.997 1.189l.289 1.105c.029.109.101.143.137.146a6.6 6.6 0 0 0 1.142 0c.036-.003.108-.036.137-.146l.289-1.105c.147-.561.549-.967.998-1.189.173-.086.34-.183.5-.29.417-.278.97-.423 1.529-.27l1.103.303c.109.029.175-.016.195-.045.22-.313.411-.644.573-.99.014-.031.021-.11-.059-.19l-.815-.806c-.411-.406-.562-.957-.53-1.456a4.709 4.709 0 0 0 0-.582c-.032-.499.119-1.05.53-1.456l.815-.806c.081-.08.073-.159.059-.19a6.464 6.464 0 0 0-.573-.989c-.02-.03-.085-.076-.195-.046l-1.102.303c-.56.153-1.113.008-1.53-.27a4.44 4.44 0 0 0-.501-.29c-.447-.222-.85-.629-.997-1.189l-.289-1.105c-.029-.11-.101-.143-.137-.146a6.6 6.6 0 0 0-1.142 0ZM11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9.5 8a1.5 1.5 0 1 0-3.001.001A1.5 1.5 0 0 0 9.5 8Z"></path></svg>
-            </div>
-          </button>
           <settings-popup id="settings-popup" class="absolute"></settings-popup>
         </div>
       </div>
@@ -361,6 +384,13 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       this.relayout(undefined, true);
     };
     modeButtons.forEach((button) => button.addEventListener('click', () => setDetail(button)));
+    this.shadowRoot.querySelectorAll('#impact-scope button').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.getAttribute('aria-pressed') === 'true') return;
+        this.setImpactScope(button.dataset.scope);
+        this.dispatchEvent(new CustomEvent('impactscopechange', { detail: button.dataset.scope }));
+      });
+    });
     this.shadowRoot.querySelector('#reset-layout').addEventListener('click', () => {
       if (this.selectEntrypointState === selectState.SELECT) {
         this.callbackFocusCleared();
@@ -370,6 +400,9 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       }
     });
 
+    this.shadowRoot.querySelector('#refresh-button').addEventListener('click', () => {
+      this.dispatchEvent(new Event('refreshreport'));
+    });
     const syncButton = this.shadowRoot.querySelector('#sync-button');
     const handleSelectSyncButton = () => {
       if (this.enableSync) {
@@ -388,8 +421,14 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     const settingsPopup = this.shadowRoot.querySelector('#settings-popup');
     settingsPopup.onClose = () => settingsPopup.close();
     this.shadowRoot.querySelector('#settings-button').addEventListener('click', (e) => {
+      if (this.callbackSettingsPressed) {
+        this.callbackSettingsPressed();
+        e.stopPropagation();
+        return;
+      }
       settingsPopup.style.right = '7px';
-      settingsPopup.style.top = `${e.currentTarget.getBoundingClientRect().bottom + 5}px`;
+      const toolbarTop = this.shadowRoot.querySelector('#map-toolbar').getBoundingClientRect().top;
+      settingsPopup.style.top = `${e.currentTarget.getBoundingClientRect().bottom - toolbarTop + 5}px`;
       settingsPopup.open();
       e.stopPropagation();
     });
@@ -448,12 +487,34 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     });
   }
 
+  showImpactScope() {
+    this.shadowRoot.querySelector('#impact-scope').hidden = false;
+  }
+
+  setImpactScope(scope) {
+    for (const button of this.shadowRoot.querySelectorAll('#impact-scope button')) {
+      button.disabled = false;
+      button.setAttribute('aria-pressed', String(button.dataset.scope === scope));
+    }
+  }
+
   get enableSync() {
     return this.getAttribute('enablesync') === 'true';
   }
 
   set enableSync(value) {
     this.setAttribute('enablesync', value);
+  }
+
+  setRefreshAvailable(available) {
+    this.shadowRoot.querySelector('#refresh-button').hidden = !available;
+  }
+
+  set onSettingsPressed(callback) {
+    this.callbackSettingsPressed = callback;
+    const button = this.shadowRoot.querySelector('#settings-button');
+    button.title = 'Inga plugin settings';
+    button.setAttribute('aria-label', button.title);
   }
 
   set onStateChanged(callback) {

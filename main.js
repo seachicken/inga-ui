@@ -7,7 +7,7 @@ import ServiceGraph from './components/ServiceGraph.js';
 import SettingsPopup from './components/SettingsPopup.js';
 import TreeItem from './components/TreeItem.js';
 import graph from './core/graph.js';
-import { createReportModel } from './core/reportModel.js';
+import { createReportModel, filterResults } from './core/reportModel.js';
 import { reconcileEditState, selectState } from './core/state.js';
 
 install(config);
@@ -69,6 +69,7 @@ const urlParams = new URLSearchParams(window.location.search);
 const wsPort = urlParams.get('wsPort');
 const theme = urlParams.get('theme');
 const sourceScopeEnabled = urlParams.get('sourceScope') === 'true';
+const hideFileTree = urlParams.get('hideFileTree') === 'true';
 if (theme === 'light' || theme === 'dark') {
   document.documentElement.dataset.theme = theme;
 }
@@ -76,6 +77,19 @@ enableSync = Boolean(wsPort) && repoUrl.length === 0;
 let webSocket;
 let callerHints = [];
 let connectionTarget;
+let selectedIdeFile;
+
+function applyIdeFileSelection() {
+  if (!enableSync || !selectedIdeFile) return;
+  const entries = filterResults(report?.results || [], impactScope, sourceRoots).flat().filter((entry) => entry.type === 'entrypoint');
+  const position = entries.find((entry) => entry.origin?.path === selectedIdeFile)?.origin
+    || entries.find((entry) => entry.entrypoint?.path === selectedIdeFile)?.entrypoint;
+  const serviceGraph = document.querySelector('#service-graph');
+  serviceGraph?.setAttribute('entrypointselect', JSON.stringify({
+    state: position ? selectState.SELECT : selectState.NORMAL,
+    posKey: position ? graph.getPosKey(position) : '',
+  }));
+}
 
 function sendImpactScope() {
   if (pendingImpactScope && webSocket?.readyState === WebSocket.OPEN) {
@@ -85,11 +99,10 @@ function sendImpactScope() {
 
 function restoreImpactScope() {
   if (!sourceRootsReady) return;
-  const selector = document.querySelector('#impact-scope');
-  if (!selector) return;
+  const serviceGraph = document.querySelector('#service-graph');
+  if (!serviceGraph || !sourceScopeEnabled) return;
   impactScope = savedImpactScope;
-  selector.value = impactScope;
-  selector.disabled = false;
+  serviceGraph.setImpactScope(impactScope);
   reload(enableSync ? report : lastAppliedReport).catch(() => {});
 }
 
@@ -100,6 +113,17 @@ function connectWebSocket() {
   webSocket.addEventListener('message', (json) => {
     const msg = JSON.parse(json.data);
     switch (msg.method) {
+      case 'selectFile':
+        if (!hideFileTree) break;
+        selectedIdeFile = msg.path;
+        if (selectedIdeFile) {
+          applyIdeFileSelection();
+        } else if (enableSync) {
+          const serviceGraph = document.querySelector('#service-graph');
+          serviceGraph?.setAttribute('entrypointselect', JSON.stringify({ state: selectState.NORMAL, posKey: '' }));
+          serviceGraph?.setAttribute('state', JSON.stringify(state));
+        }
+        break;
       case 'getImpactScope':
         if (!pendingImpactScope && ['all', 'production', 'test'].includes(msg.scope)) {
           savedImpactScope = msg.scope;
@@ -236,7 +260,8 @@ async function reload(reportObj, restoreSelection = true) {
   if (lastAppliedReport === reportObj && lastAppliedScope === scope && document.querySelector('#service-graph')) {
     const serviceGraph = document.querySelector('#service-graph');
     serviceGraph.setAttribute('enablesync', String(enableSync));
-    serviceGraph.setAttribute('state', JSON.stringify(state));
+    if (selectedIdeFile) applyIdeFileSelection();
+    else serviceGraph.setAttribute('state', JSON.stringify(state));
     return;
   }
   const model = await requestReportModel(reportObj, revision, scope);
@@ -248,23 +273,12 @@ async function reload(reportObj, restoreSelection = true) {
   const initialized = Boolean(document.querySelector('#entrypoint-tree'));
   if (!initialized) {
     document.querySelector('#app').innerHTML = `
-      <div class="absolute flex w-full h-full">
-        <button id="refresh-button" class="flex items-center fixed mt-2 z-50 inset-x-0 max-w-max mx-auto bg-blue-500 text-white rounded-full px-3 py-1 hidden">
-          <div class="fill-white mr-1">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16"><path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"></path></svg>
-          </div>
-          Refresh
-        </button>
+      <div class="absolute flex w-full h-full ${hideFileTree ? 'embedded-map' : ''}">
         <aside id="entrypoint-nav">
           <div class="entrypoint-header">
             <div class="entrypoint-title">Impacted entrypoints <span></span></div>
             <div class="entrypoint-filters">
               <label class="entrypoint-search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4"/><path d="m9.5 9.5 4 4" stroke-linecap="round"/></svg><input type="search" id="entrypoint-search" placeholder="Filter" aria-label="Filter entrypoints" /></label>
-              ${sourceScopeEnabled ? `<select id="impact-scope" aria-label="Impact scope" disabled>
-                <option value="all">All</option>
-                <option value="production">Production</option>
-                <option value="test">Tests</option>
-              </select>` : ''}
             </div>
           </div>
           <div id="entrypoint-list"><file-tree id="entrypoint-tree"></file-tree></div>
@@ -296,8 +310,15 @@ async function reload(reportObj, restoreSelection = true) {
   lastAppliedScope = scope;
   updateAnalysisIndicator();
   if (!initialized) {
-    const scopeSelector = document.querySelector('#impact-scope');
-    if (scopeSelector) {
+    if (hideFileTree && wsPort) {
+      serviceGraph.onSettingsPressed = () => {
+        if (webSocket?.readyState === WebSocket.OPEN) {
+          webSocket.send(JSON.stringify({ method: 'openSettings' }));
+        }
+      };
+    }
+    if (sourceScopeEnabled) {
+      serviceGraph.showImpactScope();
       fetch('/source-roots', { cache: 'no-cache' }).then((response) => {
         if (!response.ok) throw new Error('Source roots unavailable');
         return response.json();
@@ -306,8 +327,8 @@ async function reload(reportObj, restoreSelection = true) {
         sourceRootsReady = true;
         restoreImpactScope();
       }).catch(() => {});
-      scopeSelector.addEventListener('change', () => {
-        impactScope = scopeSelector.value;
+      serviceGraph.addEventListener('impactscopechange', (event) => {
+        impactScope = event.detail;
         savedImpactScope = impactScope;
         if (wsPort) {
           pendingImpactScope = { scope: impactScope, revision: ++impactScopeRevision };
@@ -336,7 +357,7 @@ async function reload(reportObj, restoreSelection = true) {
     serviceGraph.onStateChanged = (s) => {
       enableSync = s === selectState.SELECT;
       if (s === selectState.SELECT) {
-        initLoad().catch(() => {});
+        initLoad().then(() => serviceGraph.setRefreshAvailable(false)).catch(() => {});
       } else {
         state = {};
         stateHash = '';
@@ -394,9 +415,9 @@ async function reload(reportObj, restoreSelection = true) {
       }, { once: true });
     });
 
-    document.querySelector('#refresh-button').addEventListener('click', async () => {
+    serviceGraph.addEventListener('refreshreport', async () => {
       await reload(report);
-      document.querySelector('#refresh-button').classList.add('hidden');
+      serviceGraph.setRefreshAvailable(false);
     });
 
     if (wsPort) {
@@ -404,6 +425,7 @@ async function reload(reportObj, restoreSelection = true) {
     }
   }
   if (restoreSelection) entrypointTreeView.restoreSelection(previousTree);
+  applyIdeFileSelection();
 }
 
 async function digest(msg) {
@@ -488,10 +510,10 @@ if (repoUrl.length === 0 && hasLocalReport) {
       if (reportChanged && enableSync) {
         await reload(report, !stateChanged || !state?.didChange);
       } else {
-        if (reportChanged) document.querySelector('#refresh-button')?.classList.remove('hidden');
         const serviceGraph = document.querySelector('#service-graph');
+        if (reportChanged) serviceGraph?.setRefreshAvailable(true);
         if (errorsChanged) serviceGraph?.setAttribute('errors', JSON.stringify(reportError.errors || []));
-        if (enableSync && stateChanged) serviceGraph?.setAttribute('state', JSON.stringify(state));
+        if (enableSync && stateChanged && !selectedIdeFile) serviceGraph?.setAttribute('state', JSON.stringify(state));
       }
     } catch {
       // A failed poll must not discard the current graph or edited selection.
