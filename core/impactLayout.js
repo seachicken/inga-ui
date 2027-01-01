@@ -164,6 +164,7 @@ export function routeFileEdges(edges, panel, cards) {
   const routes = edges.map((edge) => {
     const sourceFile = edge.from.closest('.file');
     const targetFile = edge.to.closest('.file');
+    if (sourceFile === targetFile) return null;
     const source = sourceFile.closest('.service');
     const target = targetFile.closest('.service');
     const sameService = source === target;
@@ -177,7 +178,7 @@ export function routeFileEdges(edges, panel, cards) {
     if (fromSymbol) symbols.add(edge.from);
     if (toSymbol) symbols.add(edge.to);
     return { ...edge, sourceFile, targetFile, source, target, sameService, fromRank, toRank, sourceSide, targetSide, fromSymbol, toSymbol };
-  });
+  }).filter(Boolean);
   const ports = new Map();
   const lanes = new Map();
   const corridors = new Map();

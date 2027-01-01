@@ -195,6 +195,9 @@ sheet.target.replaceSync(`
   .declarations::before { content: ''; display: block; height: var(--inga-list-height, 0px); }
   .service[hidden], .file[hidden], .declarations[hidden] { display: none; }
   .declaration { box-sizing: border-box; position: absolute; left: 0; right: 0; height: 29px; background-color: var(--inga-surface); color: var(--inga-text); padding: 2px 24px; }
+  .declaration[data-internal-related="true"]:not(.declaration-select-changed):not(.declaration-select-impacted) {
+    background-color: color-mix(in srgb, var(--inga-impact) 10%, var(--inga-surface));
+  }
   .declaration .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; padding: 0; margin: 0; }
   .symbol-port { fill: var(--inga-surface); stroke: var(--inga-edge); stroke-width: 1.5; }
   .symbol-port.selected { stroke: var(--inga-impact); fill: var(--inga-impact); }
@@ -355,6 +358,10 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.declarationPositions = new Map();
     this.nearFiles = new Set();
     this.relatedKeys = new Set();
+    this.internalNeighbors = new Map();
+    this.internalSelection = new Set();
+    this.internalHighlighted = new Set();
+    this.hoveredDeclaration = null;
     this.files = new Set();
     this.routes = [];
     this.layoutColumns = [];
@@ -632,6 +639,10 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.nearFiles.clear();
     this.files.clear();
     this.relatedKeys.clear();
+    this.internalNeighbors.clear();
+    this.internalSelection.clear();
+    this.internalHighlighted.clear();
+    this.hoveredDeclaration = null;
     this.selectDeclaration = '';
     this.selectDeclarations = new Set();
     this.routes = [];
@@ -755,6 +766,10 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       file.mountedRows.delete(index);
       const { key } = file.declarationData[index];
       if (this.declarations.get(key) === declaration) this.declarations.delete(key);
+      if (this.hoveredDeclaration === key) {
+        this.hoveredDeclaration = null;
+        this.updateInternalHighlights();
+      }
     }
     if (!wanted.size) return;
     const fragment = document.createDocumentFragment();
@@ -935,6 +950,16 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     declaration.dataset.key = key;
     declaration.dataset.changed = String(this.filesChangedKeys.has(key));
     if (this.relatedKeys.has(key)) declaration.dataset.related = 'true';
+    if (this.internalHighlighted.has(key)) declaration.dataset.internalRelated = 'true';
+    declaration.addEventListener('mouseenter', () => {
+      this.hoveredDeclaration = key;
+      this.updateInternalHighlights();
+    });
+    declaration.addEventListener('mouseleave', () => {
+      if (this.hoveredDeclaration !== key) return;
+      this.hoveredDeclaration = null;
+      this.updateInternalHighlights();
+    });
     if (key === this.selectDeclaration) declaration.classList.add('declaration-select-changed');
     else if (key === this.selectEntrypoint && this.selectEntrypointState === selectState.SELECT) declaration.classList.add('declaration-select-impacted');
     declaration.querySelector('.name').addEventListener('click', () => {
@@ -991,11 +1016,25 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     if (!this.graphs || !this.renderer) return;
     const pairs = new Map();
     const related = new Set();
+    const internalNeighbors = new Map();
+    const internalSelection = new Set();
     const endpointCache = new Map();
     const listBounds = new Map();
     this.collectEdges(this.graphs, (entrypoint, origin, selected) => {
       const firstKey = graph.getPosKey(entrypoint), secondKey = graph.getPosKey(origin);
       if (firstKey === secondKey || (this.focusEdges && this.focusedPaths && !selected)) return;
+      if (entrypoint.path === origin.path) {
+        if (!this.declarationPositions.has(firstKey) || !this.declarationPositions.has(secondKey)) return;
+        for (const [key, neighbor] of [[firstKey, secondKey], [secondKey, firstKey]]) {
+          if (!internalNeighbors.has(key)) internalNeighbors.set(key, new Set());
+          internalNeighbors.get(key).add(neighbor);
+          if (selected) {
+            related.add(key);
+            internalSelection.add(key);
+          }
+        }
+        return;
+      }
       const from = this.edgeEndpoint(firstKey, endpointCache, listBounds);
       const to = this.edgeEndpoint(secondKey, endpointCache, listBounds);
       if (!from || !to) return;
@@ -1012,6 +1051,9 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
       if (declaration && !this.relatedKeys.has(key)) declaration.dataset.related = 'true';
     }
     this.relatedKeys = related;
+    this.internalNeighbors = internalNeighbors;
+    this.internalSelection = internalSelection;
+    this.updateInternalHighlights();
     const serviceMode = this.panel.dataset.mode === 'services';
     const routeEdges = serviceMode ? routeServiceEdges : routeFileEdges;
     const cards = serviceMode ? [...this.nodes.querySelectorAll('.service:not([hidden])')] : [...this.files];
@@ -1020,6 +1062,23 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.renderer.setRoutes(routes, { files: this.focusEdges, changedSelection: Boolean(this.selectDeclaration), focused: this.selectEntrypointState === selectState.SELECT });
     this.renderPorts(routes, endpointCache, listBounds);
     this.renderer.flush();
+  }
+
+  updateInternalHighlights() {
+    const highlighted = new Set(this.internalSelection);
+    const neighbors = this.internalNeighbors.get(this.hoveredDeclaration);
+    if (neighbors?.size) {
+      highlighted.add(this.hoveredDeclaration);
+      for (const key of neighbors) highlighted.add(key);
+    }
+    for (const key of this.internalHighlighted) {
+      if (!highlighted.has(key)) this.declarations.get(key)?.removeAttribute('data-internal-related');
+    }
+    for (const key of highlighted) {
+      const declaration = this.declarations.get(key);
+      if (declaration) declaration.dataset.internalRelated = 'true';
+    }
+    this.internalHighlighted = highlighted;
   }
 
   renderPorts(routes, endpointCache = new Map(), listBounds = new Map()) {
@@ -1103,6 +1162,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
     this.selectDeclarations.clear();
     for (const key of this.relatedKeys) this.declarations.get(key)?.removeAttribute('data-related');
     this.relatedKeys.clear();
+    this.internalSelection.clear();
+    this.updateInternalHighlights();
     for (const file of this.files) {
       file.classList.remove('ring-2');
       delete file.dataset.focused;

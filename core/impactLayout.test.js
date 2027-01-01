@@ -126,6 +126,13 @@ test('branches from the same symbol share a trunk to distinct ports on one file'
 });
 
 
+test('does not reserve external routes for references inside one file', () => {
+  const card = { closest: () => card };
+  const caller = { closest: () => card };
+  const callee = { closest: () => card };
+  assert.deepEqual(routeFileEdges([{ from: caller, to: callee }], { left: 0, top: 0 }), []);
+});
+
 test('aligns symbol ports at fixed insets regardless of text width', () => {
   const card = { getBoundingClientRect: () => ({ left: 100, right: 300 }) };
   const symbol = {
