@@ -5,7 +5,7 @@ export function isTestFile(path) {
 // Rank the reference graph from callers toward their dependencies.
 // Mutually reachable files share a column.
 // A change is an attribute of a file and never determines its rank.
-export function rankFiles(files, connections, focusPath = null) {
+export function rankFiles(files, connections, focusPath = null, testFiles = null) {
   const byPath = new Map(files.map((file) => [file.path, file]));
   const outgoing = new Map(files.map((file) => [file.path, new Set()]));
   const incoming = new Map(files.map((file) => [file.path, new Set()]));
@@ -73,7 +73,7 @@ export function rankFiles(files, connections, focusPath = null) {
       const parents = [...incoming.get(file.path)].filter((path) => positions.has(path));
       return [file.path, parents.length ? parents.reduce((sum, path) => sum + positions.get(path), 0) / parents.length : 0];
     }));
-    const tests = new Set(column.filter((file) => isTestFile(file.path)).map((file) => file.path));
+    const tests = new Set(column.filter((file) => testFiles ? testFiles.has(file.path) : isTestFile(file.path)).map((file) => file.path));
     column.sort((a, b) => Number(b.path === focusPath) - Number(a.path === focusPath)
       || Number(tests.has(a.path)) - Number(tests.has(b.path))
       || centers.get(a.path) - centers.get(b.path) || outgoing.get(b.path).size - outgoing.get(a.path).size

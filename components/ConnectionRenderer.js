@@ -78,7 +78,7 @@ export default class ConnectionRenderer {
       const arrow = edgeArrowPath(route);
       const points = pathPoints(route.path);
       const arrowPoints = pathPoints(arrow);
-      return { points, arrowPoints, bounds: pathBounds([...points, ...arrowPoints]), path: new Path2D(route.path), arrow: new Path2D(arrow), selected: route.selected, count: route.count, source: route.sourceFile.dataset.key, target: route.targetFile.dataset.key };
+      return { points, arrowPoints, bounds: pathBounds([...points, ...arrowPoints]), path: new Path2D(route.path), arrow: new Path2D(arrow), selected: route.selected, count: route.count, filePair: JSON.stringify([route.entrypoint?.path, route.origin?.path]) };
     });
     this.host.dataset.edgeCount = String(this.routes.length);
     this.schedule();
@@ -89,9 +89,9 @@ export default class ConnectionRenderer {
     this.schedule(false);
   }
 
-  setHover(key) {
-    if (this.hovered === key) return;
-    this.hovered = key;
+  setHover(pairs) {
+    if (this.hovered === pairs) return;
+    this.hovered = pairs;
     this.schedule();
   }
 
@@ -150,7 +150,7 @@ export default class ConnectionRenderer {
   style(route) {
     const { files, changedSelection, focused } = this.options;
     const hover = files && this.hovered;
-    const related = hover && (route.source === hover || route.target === hover);
+    const related = hover && hover.has(route.filePair);
     const color = route.selected ? this.palette[changedSelection ? 'accent' : 'impact'] : this.palette.edge;
     const width = related ? 2 : route.selected ? (files ? 2.5 : 3) : files ? 1.25 : 2;
     const opacity = hover ? (related ? 1 : 0.08) : route.selected ? 1 : files ? (changedSelection ? 0.42 : 0.62) : (focused || changedSelection ? 0.42 : 0.7);

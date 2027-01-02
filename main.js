@@ -7,7 +7,7 @@ import ServiceGraph from './components/ServiceGraph.js';
 import SettingsPopup from './components/SettingsPopup.js';
 import TreeItem from './components/TreeItem.js';
 import graph from './core/graph.js';
-import { createReportModel, filterResults } from './core/reportModel.js';
+import { classifyTestFiles, createReportModel, filterResults } from './core/reportModel.js';
 import { reconcileEditState, selectState } from './core/state.js';
 
 install(config);
@@ -87,6 +87,7 @@ function applyIdeFileSelection() {
   serviceGraph?.setAttribute('entrypointselect', JSON.stringify({
     state: position ? selectState.SELECT : selectState.NORMAL,
     posKey: position ? graph.getPosKey(position) : '',
+    filePath: position ? selectedIdeFile : null,
   }));
 }
 
@@ -262,15 +263,16 @@ async function reload(reportObj, restoreSelection = true) {
     else serviceGraph.setAttribute('state', JSON.stringify(state));
     return;
   }
-  let tests = [];
-  if (sourceScopeEnabled && scope !== 'all') {
-    const paths = [...new Set((reportObj?.results || []).flat()
-      .filter((entry) => entry.type !== 'connection')
-      .map((entry) => (entry.entrypoint || entry.origin).path))];
+  const paths = [...new Set((reportObj?.results || []).flat()
+    .flatMap((entry) => [entry.entrypoint?.path, entry.origin?.path])
+    .filter(Boolean))];
+  let ideTests = [];
+  if (sourceScopeEnabled && paths.length) {
     const response = await fetch('/test-files', { method: 'POST', body: JSON.stringify(paths) });
     if (!response.ok) throw new Error('Test files unavailable');
-    tests = await response.json();
+    ideTests = await response.json();
   }
+  const tests = classifyTestFiles(paths, ideTests);
   if (revision !== reloadRevision) return;
   const model = await requestReportModel(reportObj, revision, scope, tests);
   if (revision !== reloadRevision) return;
@@ -314,7 +316,7 @@ async function reload(reportObj, restoreSelection = true) {
   entrypointList.scrollTop = previousScroll;
   serviceGraph.setAttribute('enablesync', String(enableSync));
   serviceGraph.setAttribute('analysisprogress', JSON.stringify(analysisProgress));
-  serviceGraph.setData({ ...model, errors: reportError.errors || [], callerHints, repoUrl, prNumber, state });
+  serviceGraph.setData({ ...model, testFiles: tests, errors: reportError.errors || [], callerHints, repoUrl, prNumber, state });
   lastAppliedReport = reportObj;
   lastAppliedScope = scope;
   updateAnalysisIndicator();
@@ -353,7 +355,11 @@ async function reload(reportObj, restoreSelection = true) {
       );
     });
 
-    serviceGraph.onFocusCleared = () => entrypointTreeView.clearSelection();
+    serviceGraph.onFocusCleared = () => {
+      selectedIdeFile = null;
+      entrypointTreeView.clearSelection();
+      serviceGraph.setAttribute('entrypointselect', JSON.stringify({ state: selectState.NORMAL, posKey: '' }));
+    };
 
     serviceGraph.onStateChanged = (s) => {
       enableSync = s === selectState.SELECT;

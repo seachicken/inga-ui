@@ -1,13 +1,21 @@
 import graph from './graph.js';
 import sort, { fileType } from './sort.js';
-import { rankFiles } from './impactLayout.js';
+import { isTestFile, rankFiles } from './impactLayout.js';
+
+export function classifyTestFiles(paths, ideTestFiles = []) {
+  const tests = new Set(ideTestFiles);
+  return paths.filter((path) => tests.has(path) || isTestFile(path));
+}
 
 export function filterResults(results, scope, testFiles) {
   if (scope === 'all') return results;
   const tests = new Set(testFiles);
   return results.map((group) => {
-    const entries = group.filter((entry) => entry.type !== 'connection'
-      && tests.has((entry.entrypoint || entry.origin).path) === (scope === 'test'));
+    const entries = group.filter((entry) => {
+      if (entry.type === 'connection') return false;
+      if (scope === 'test') return tests.has((entry.entrypoint || entry.origin).path);
+      return !tests.has(entry.entrypoint?.path) && !tests.has(entry.origin?.path);
+    });
     const targets = new Set(entries.map((entry) => graph.getPosKey(entry.entrypoint)));
     const origins = new Set(entries.map((entry) => graph.getPosKey(entry.origin)));
     return [...entries, ...group.filter((entry) => entry.type === 'connection'
@@ -17,6 +25,7 @@ export function filterResults(results, scope, testFiles) {
 
 export function createReportModel(report, scope = 'all', testFiles = []) {
   const results = filterResults(report?.results || [], scope, testFiles);
+  const tests = new Set(testFiles);
   const uniqueKeys = new Set();
   const flatResults = results.flat().filter((entry) => {
     const key = JSON.stringify([graph.getPosKey(entry.entrypoint), graph.getPosKey(entry.origin)]);
@@ -34,7 +43,7 @@ export function createReportModel(report, scope = 'all', testFiles = []) {
   const visit = (service) => {
     if (layouts.has(service.service)) return;
     const { impacted, origins } = graph.groupFileDeclarations(service.innerConnections);
-    layouts.set(service.service, { impacted, origins, ranks: rankFiles([...origins, ...impacted], service.innerConnections) });
+    layouts.set(service.service, { impacted, origins, ranks: rankFiles([...origins, ...impacted], service.innerConnections, null, tests) });
     for (const connection of service.neighbours || []) for (const neighbour of connection.neighbours) visit(neighbour);
   };
   graphs.forEach(visit);

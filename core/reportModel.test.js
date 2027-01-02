@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createReportModel, filterResults } from './reportModel.js';
+import { classifyTestFiles, createReportModel, filterResults } from './reportModel.js';
 
 const position = (path, name) => ({ path, name, line: 1, offset: 1 });
 const changed = position('src/main/Changed.java', 'changed');
@@ -26,4 +26,26 @@ test('connections to removed entrypoints are pruned', () => {
   const upstream = { ...production, service: 'client', origin: caller };
   const connection = { type: 'connection', entrypoint: caller, origin: testEntry.entrypoint };
   assert.deepEqual(filterResults([[upstream, testEntry, connection]], 'production', testFiles), [[upstream]]);
+});
+
+test('production excludes test files from origins as well as entrypoints', () => {
+  const testOrigin = position('internal/controller/controller_test.go', 'fixture');
+  const productionFromTest = { ...production, origin: testOrigin };
+  const results = [[production, productionFromTest, testEntry]];
+  const tests = [...testFiles, testOrigin.path];
+  assert.deepEqual(filterResults(results, 'production', tests), [[production]]);
+  assert.deepEqual(filterResults(results, 'test', tests), [[testEntry]]);
+});
+
+
+test('test labels and scope use the same classification including IDE-specific test files', () => {
+  const goTest = 'internal/controller/controller_test.go';
+  const ideTest = 'custom/IntegrationFixture.go';
+  const productionFile = 'internal/controller/controller.go';
+  const paths = [goTest, ideTest, productionFile];
+  assert.deepEqual(classifyTestFiles(paths, [ideTest]), [goTest, ideTest]);
+  const entries = paths.map((path) => ({ ...production, entrypoint: position(path, 'run') }));
+  const tests = classifyTestFiles(paths, [ideTest]);
+  assert.deepEqual(filterResults([entries], 'production', tests), [[entries[2]]]);
+  assert.deepEqual(filterResults([entries], 'test', tests), [[entries[0], entries[1]]]);
 });
