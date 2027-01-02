@@ -85,7 +85,7 @@ sheet.target.replaceSync(`
   #map-toolbar .map-actions button.hidden { display: none; }
   #map-toolbar .map-actions .map-icon { padding: 5px; }
   #map-toolbar .map-icon svg { display: block; fill: currentColor; }
-  #map-toolbar #reset-layout { border: 0; }
+  #map-toolbar #show-all { border: 0; }
   #map-toolbar #refresh-button { color: var(--inga-accent); font-weight: 600; }
   .legend-dot {
     width: 8px;
@@ -274,7 +274,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
               <button type="button" data-scope="test" aria-pressed="false" disabled>Tests</button>
             </div>
             <div class="map-actions">
-              <button id="reset-layout" title="Reset graph layout" class="font-medium text-gray-700 hover:text-blue-600">Reset view</button>
+              <button id="show-all" title="Show all files" hidden class="font-medium text-gray-700 hover:text-blue-600">Show all</button>
               <button id="refresh-button" type="button" title="Load updated analysis results" hidden>Refresh</button>
               <button id="sync-button" class="map-icon" title="Auto sync" aria-label="Auto sync" aria-pressed="false">
                 <div aria-hidden="true">
@@ -398,13 +398,8 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         this.dispatchEvent(new CustomEvent('impactscopechange', { detail: button.dataset.scope }));
       });
     });
-    this.shadowRoot.querySelector('#reset-layout').addEventListener('click', () => {
-      if (this.selectEntrypointState === selectState.SELECT) {
-        this.callbackFocusCleared();
-      } else {
-        this.render();
-        this.scrollTo(0, 0);
-      }
+    this.shadowRoot.querySelector('#show-all').addEventListener('click', () => {
+      this.callbackFocusCleared();
     });
 
     this.shadowRoot.querySelector('#refresh-button').addEventListener('click', () => {
@@ -669,7 +664,7 @@ export default class ServiceGraph extends withTwind(HTMLElement) {
         if (paths.size) this.focusedPaths = paths;
       }
     }
-    this.shadowRoot.querySelector('#reset-layout').textContent = this.focusedPaths ? 'Show all' : 'Reset view';
+    this.shadowRoot.querySelector('#show-all').hidden = !this.focusedPaths;
     for (let i = 0; i < this.graphs.length; i += 1) {
       this.renderGraph(this.graphs[i], i);
     }
