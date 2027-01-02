@@ -44,8 +44,7 @@ let impactScope = 'all';
 let savedImpactScope = 'all';
 let impactScopeRevision = 0;
 let pendingImpactScope;
-let sourceRoots = [];
-let sourceRootsReady = false;
+let testFiles = [];
 let visibleEntryCount = 0;
 let reportWorker;
 const pendingReports = new Map();
@@ -81,7 +80,7 @@ let selectedIdeFile;
 
 function applyIdeFileSelection() {
   if (!enableSync || !selectedIdeFile) return;
-  const entries = filterResults(report?.results || [], impactScope, sourceRoots).flat().filter((entry) => entry.type === 'entrypoint');
+  const entries = filterResults(report?.results || [], impactScope, testFiles).flat().filter((entry) => entry.type === 'entrypoint');
   const position = entries.find((entry) => entry.origin?.path === selectedIdeFile)?.origin
     || entries.find((entry) => entry.entrypoint?.path === selectedIdeFile)?.entrypoint;
   const serviceGraph = document.querySelector('#service-graph');
@@ -98,7 +97,6 @@ function sendImpactScope() {
 }
 
 function restoreImpactScope() {
-  if (!sourceRootsReady) return;
   const serviceGraph = document.querySelector('#service-graph');
   if (!serviceGraph || !sourceScopeEnabled) return;
   impactScope = savedImpactScope;
@@ -227,7 +225,7 @@ function updateAnalysisIndicator() {
   message.textContent = loading ? 'Analyzing changes…' : failure ? `Analysis failed: ${failure}` : impactScope === 'all' ? 'No impacted entrypoints' : 'No impacted entrypoints in this scope';
 }
 
-function requestReportModel(reportObj, revision, scope) {
+function requestReportModel(reportObj, revision, scope, tests) {
   try {
     if (!reportWorker) {
       reportWorker = new Worker(new URL('./core/reportWorker.js', import.meta.url), { type: 'module' });
@@ -247,10 +245,10 @@ function requestReportModel(reportObj, revision, scope) {
     }
     return new Promise((resolve, reject) => {
       pendingReports.set(revision, { resolve, reject });
-      reportWorker.postMessage({ report: reportObj, revision, scope, sourceRoots });
-    }).catch(() => createReportModel(reportObj, scope, sourceRoots));
+      reportWorker.postMessage({ report: reportObj, revision, scope, testFiles: tests });
+    }).catch(() => createReportModel(reportObj, scope, tests));
   } catch {
-    return Promise.resolve(createReportModel(reportObj, scope, sourceRoots));
+    return Promise.resolve(createReportModel(reportObj, scope, tests));
   }
 }
 
@@ -264,8 +262,19 @@ async function reload(reportObj, restoreSelection = true) {
     else serviceGraph.setAttribute('state', JSON.stringify(state));
     return;
   }
-  const model = await requestReportModel(reportObj, revision, scope);
+  let tests = [];
+  if (sourceScopeEnabled && scope !== 'all') {
+    const paths = [...new Set((reportObj?.results || []).flat()
+      .filter((entry) => entry.type !== 'connection')
+      .map((entry) => (entry.entrypoint || entry.origin).path))];
+    const response = await fetch('/test-files', { method: 'POST', body: JSON.stringify(paths) });
+    if (!response.ok) throw new Error('Test files unavailable');
+    tests = await response.json();
+  }
   if (revision !== reloadRevision) return;
+  const model = await requestReportModel(reportObj, revision, scope, tests);
+  if (revision !== reloadRevision) return;
+  testFiles = tests;
   const previousTree = document.querySelector('#entrypoint-tree')?.captureView();
   const previousScroll = document.querySelector('#entrypoint-list')?.scrollTop || 0;
   const previousQuery = document.querySelector('#entrypoint-search')?.value || '';
@@ -319,14 +328,6 @@ async function reload(reportObj, restoreSelection = true) {
     }
     if (sourceScopeEnabled) {
       serviceGraph.showImpactScope();
-      fetch('/source-roots', { cache: 'no-cache' }).then((response) => {
-        if (!response.ok) throw new Error('Source roots unavailable');
-        return response.json();
-      }).then((roots) => {
-        sourceRoots = roots;
-        sourceRootsReady = true;
-        restoreImpactScope();
-      }).catch(() => {});
       serviceGraph.addEventListener('impactscopechange', (event) => {
         impactScope = event.detail;
         savedImpactScope = impactScope;
